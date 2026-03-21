@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "SI",
+    "slug": "si",
+    "scheme": "si",
+    "version": "1.0.0",
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ],
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.si.app",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow SI to access your location for store check-ins."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow SI to access your camera to capture store photos."
+        }
+      ]
+    ]
+  }
+}
