@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, FlatList } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ScrollView } from 'react-native';
 
 type DropdownProps = {
   label: string;
@@ -33,7 +33,7 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
   }, [selected]);
 
   return (
-    <View className="mb-4">
+    <View className="mb-4" style={{ zIndex: open ? 10 : 1 }}>
       <Text className="text-gray-400 text-xs mb-1.5 ml-1">{label}</Text>
       <TextInput
         className={`bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-sm ${
@@ -51,23 +51,21 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
         editable={!disabled}
       />
       {open && !disabled && (
-        <View className="bg-gray-800 border border-gray-700 rounded-lg mt-1 max-h-40">
+        <View className="bg-gray-800 border border-gray-700 rounded-lg mt-1" style={{ maxHeight: 250 }}>
           {filtered.length === 0 ? (
             <Text className="text-gray-500 text-sm p-4 text-center">No results</Text>
           ) : (
-            <FlatList
-              data={filtered}
-              keyExtractor={(item) => item}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => (
+            <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+              {filtered.map((item) => (
                 <TouchableOpacity
+                  key={item}
                   className="px-4 py-3 border-b border-gray-700"
                   onPress={() => handleSelect(item)}
                 >
                   <Text className="text-white text-sm">{item}</Text>
                 </TouchableOpacity>
-              )}
-            />
+              ))}
+            </ScrollView>
           )}
         </View>
       )}

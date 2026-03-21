@@ -180,6 +180,7 @@ export default function StoreScreen() {
       const { error } = await supabase.from('stock_on_hand').insert(record);
 
       if (error) {
+        Alert.alert('Saving offline', error.message);
         await enqueue('stock_on_hand', record);
       } else {
         await flushQueue();

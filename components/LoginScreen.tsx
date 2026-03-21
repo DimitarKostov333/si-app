@@ -9,7 +9,9 @@ import {
   Platform,
   Alert,
 } from 'react-native';
+import { Platform } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as LocalAuthentication from 'expo-local-authentication';
 import { supabase } from '../lib/supabase';
 import AnimatedButton from './AnimatedButton';
 
@@ -27,6 +29,17 @@ export default function LoginScreen() {
     if (error) {
       Alert.alert('Error', error.message);
     } else {
+      // Enable biometric for future logins
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      if (hasHardware && isEnrolled) {
+        if (Platform.OS === 'web') {
+          localStorage.setItem('biometric_enabled', 'true');
+        } else {
+          const SecureStore = require('expo-secure-store');
+          await SecureStore.setItemAsync('biometric_enabled', 'true');
+        }
+      }
       router.replace('/home');
     }
   };

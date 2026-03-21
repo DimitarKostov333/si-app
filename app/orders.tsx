@@ -180,6 +180,7 @@ export default function OrdersScreen() {
       const { error } = await supabase.from('orders').insert(record);
 
       if (error) {
+        Alert.alert('Saving offline', error.message);
         await enqueue('orders', record);
       } else {
         await flushQueue();
