@@ -68,9 +68,9 @@ export default function HomeScreen() {
       }
 
       const location = await Promise.race([
-        Location.getCurrentPositionAsync({}),
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Location request timed out. Please check your browser location settings.')), 10000)
+          setTimeout(() => reject(new Error('Location request timed out. Please check your browser location settings.')), 30000)
         ),
       ]);
       setCoords(location.coords);
