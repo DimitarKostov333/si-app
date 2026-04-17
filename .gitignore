@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.expo/
+*.keystore
+credentials.json
+*.aab
+*.apk

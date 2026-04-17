@@ -9,6 +9,12 @@
       },
       "distribution": "internal"
     },
+    "distribution": {
+      "android": {
+        "buildType": "apk",
+        "credentialsSource": "local"
+      }
+    },
     "production": {
       "android": {
         "buildType": "app-bundle"

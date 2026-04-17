@@ -1,8 +1,10 @@
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import * as FileSystem from 'expo-file-system';
 import { supabase } from './supabase';
 
 const MAX_WIDTH = 1024;
 const JPEG_QUALITY = 0.6;
+const UPLOAD_URL = 'http://dashboard.stratetigicbw.com/api/photos/upload';
 
 export async function resizePhoto(uri: string): Promise<string> {
   const result = await manipulateAsync(
@@ -19,21 +21,37 @@ export async function uploadPhoto(
   filePath: string
 ): Promise<string> {
   const resizedUri = await resizePhoto(uri);
-  const response = await fetch(resizedUri);
-  const blob = await response.blob();
-  const arrayBuffer = await new Response(blob).arrayBuffer();
 
-  const { error } = await supabase.storage
-    .from(bucket)
-    .upload(filePath, arrayBuffer, {
-      contentType: 'image/jpeg',
-    });
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error('Not authenticated');
 
-  if (error) {
-    throw new Error(error.message);
+  const fileInfo = await FileSystem.getInfoAsync(resizedUri);
+  if (!fileInfo.exists) throw new Error('Resized file not found');
+
+  const formData = new FormData();
+  formData.append('file', {
+    uri: resizedUri,
+    name: 'photo.jpg',
+    type: 'image/jpeg',
+  } as any);
+  formData.append('bucket', bucket);
+  formData.append('path', filePath);
+
+  const response = await fetch(UPLOAD_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: formData,
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Upload failed: ${text}`);
   }
 
-  return filePath;
+  const result = await response.json();
+  return result.path;
 }
 
 export function buildFolderName(storeName: string): string {
