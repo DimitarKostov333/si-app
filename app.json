@@ -20,7 +20,7 @@
       "favicon": "./assets/favicon.png"
     },
     "android": {
-      "package": "com.ssi_v100.fieldapp",
+      "package": "com.ssi_v110.fieldapp",
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
