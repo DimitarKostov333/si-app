@@ -5,3 +5,5 @@ dist/
 credentials.json
 *.aab
 *.apk
+.lh
+.history
