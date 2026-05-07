@@ -67,3 +67,41 @@ export function buildFolderName(storeName: string): string {
   const safeName = (storeName ?? 'store').replace(/[^a-zA-Z0-9]/g, '_');
   return `${safeName}_${dateStr}`;
 }
+
+export type PhotoContext =
+  | 'in_store_activity'
+  | 'competitor_activity'
+  | 'order'
+  | 'stock'
+  | 'trade_evaluation'
+  | 'other';
+
+export interface PhotoRecordInput {
+  userId: string;
+  storeId: number | null;
+  bucket: string;
+  path: string;
+  url: string;
+  context: PhotoContext;
+  contextId?: number | null;
+  label?: string | null;
+  capturedAt?: string;
+}
+
+export async function recordPhotos(rows: PhotoRecordInput[]): Promise<void> {
+  if (rows.length === 0) return;
+  const { error } = await supabase.from('photos').insert(
+    rows.map((r) => ({
+      user_id: r.userId,
+      store_id: r.storeId,
+      bucket: r.bucket,
+      path: r.path,
+      url: r.url,
+      context: r.context,
+      context_id: r.contextId ?? null,
+      label: r.label ?? null,
+      captured_at: r.capturedAt ?? new Date().toISOString(),
+    }))
+  );
+  if (error) throw new Error(`photos insert failed: ${error.message}`);
+}
