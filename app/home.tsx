@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,7 @@ import {
   FlatList,
 } from 'react-native';
 import * as Location from 'expo-location';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { getStores, Store } from '../lib/stores';
 import { supabase } from '../lib/supabase';
 import {
@@ -52,50 +52,53 @@ export default function HomeScreen() {
     getOpenEntry().then(setOpenEntry).catch(() => {});
   }, []);
 
-  // Restore an active check-in (e.g. after returning from an audit via router.replace).
-  useEffect(() => {
-    if (loadingStores || stores.length === 0 || checkedIn) return;
-    let cancelled = false;
-    (async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
+  // Restore active check-in / audit-completed state every time home regains focus
+  // (e.g. after returning from /trade-evaluation via router.replace).
+  useFocusEffect(
+    useCallback(() => {
+      if (loadingStores || stores.length === 0) return;
+      let cancelled = false;
+      (async () => {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user || cancelled) return;
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
 
-      const { data: checkIn } = await supabase
-        .from('check_ins')
-        .select('id, store_id, latitude, longitude, checked_in_at')
-        .eq('user_id', user.id)
-        .gte('checked_in_at', todayStart.toISOString())
-        .order('checked_in_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        const { data: checkIn } = await supabase
+          .from('check_ins')
+          .select('id, store_id, latitude, longitude, checked_in_at')
+          .eq('user_id', user.id)
+          .gte('checked_in_at', todayStart.toISOString())
+          .order('checked_in_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-      if (cancelled || !checkIn) return;
-      const store = stores.find((s) => s.id === checkIn.store_id);
-      if (!store) return;
+        if (cancelled || !checkIn) return;
+        const store = stores.find((s) => s.id === checkIn.store_id);
+        if (!store) return;
 
-      const { data: audit } = await supabase
-        .from('audits')
-        .select('id')
-        .eq('user_id', user.id)
-        .eq('store_id', checkIn.store_id)
-        .not('ended_at', 'is', null)
-        .gte('started_at', checkIn.checked_in_at)
-        .limit(1)
-        .maybeSingle();
+        const { data: audit } = await supabase
+          .from('audits')
+          .select('id')
+          .eq('user_id', user.id)
+          .eq('store_id', checkIn.store_id)
+          .not('ended_at', 'is', null)
+          .gte('started_at', checkIn.checked_in_at)
+          .limit(1)
+          .maybeSingle();
 
-      if (cancelled) return;
-      setSelected(store);
-      setSearch(store.store_name);
-      setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
-      setCheckedIn(true);
-      setCheckInId(checkIn.id);
-      setCheckedInStores((prev) => new Set(prev).add(store.id));
-      setAuditCompleted(!!audit);
-    })();
-    return () => { cancelled = true; };
-  }, [loadingStores, stores, checkedIn]);
+        if (cancelled) return;
+        setSelected(store);
+        setSearch(store.store_name);
+        setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
+        setCheckedIn(true);
+        setCheckInId(checkIn.id);
+        setCheckedInStores((prev) => new Set(prev).add(store.id));
+        setAuditCompleted(!!audit);
+      })();
+      return () => { cancelled = true; };
+    }, [loadingStores, stores])
+  );
 
   const handleClockToggle = async () => {
     if (!openEntry && !selected) {
