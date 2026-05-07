@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,24 +7,37 @@ import {
   ActivityIndicator,
   Alert,
   ScrollView,
+  Platform,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import { getProducts, Product } from '../lib/products';
+import {
+  uniqueBrands,
+  typesForBrand,
+  articlesFor,
+  measuresFor,
+  packSizesFor,
+  findProduct,
+} from '../lib/product-cascade';
 import { supabase } from '../lib/supabase';
-import { enqueue, flushQueue, getPendingCount } from '../lib/offline-queue';
+import { enqueue, flushQueue } from '../lib/offline-queue';
 import Dropdown from '../components/Dropdown';
 import AnimatedButton from '../components/AnimatedButton';
 
 export default function StoreScreen() {
-  const { storeId, storeName, tradeChannel, latitude, longitude } = useLocalSearchParams<{
+  const { storeId, storeName, tradeChannel, latitude, longitude, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
     tradeChannel: string;
     latitude: string;
     longitude: string;
+    auditId: string;
+    auditStartedAt: string;
   }>();
   const [submitting, setSubmitting] = useState(false);
   const router = useRouter();
+  const scrollRef = useRef<ScrollView>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -38,8 +51,6 @@ export default function StoreScreen() {
   const [priceUpdated, setPriceUpdated] = useState(false);
   const [expiryDate, setExpiryDate] = useState<Date | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [pickerYear, setPickerYear] = useState(new Date().getFullYear());
-  const [pickerMonth, setPickerMonth] = useState(new Date().getMonth());
 
   useEffect(() => {
     getProducts()
@@ -48,69 +59,21 @@ export default function StoreScreen() {
       .finally(() => setLoadingProducts(false));
   }, []);
 
-  const brands = useMemo(
-    () => [...new Set(products.map((p) => p.brand))].sort(),
-    [products]
-  );
-
+  const brands = useMemo(() => uniqueBrands(products), [products]);
   const types = useMemo(
-    () =>
-      selectedBrand
-        ? [...new Set(products.filter((p) => p.brand === selectedBrand).map((p) => p.type))].sort()
-        : [],
+    () => typesForBrand(products, selectedBrand),
     [products, selectedBrand]
   );
-
   const articles = useMemo(
-    () =>
-      selectedBrand && selectedType
-        ? [
-            ...new Set(
-              products
-                .filter((p) => p.brand === selectedBrand && p.type === selectedType)
-                .map((p) => p.article_description)
-            ),
-          ].sort()
-        : [],
+    () => articlesFor(products, selectedBrand, selectedType),
     [products, selectedBrand, selectedType]
   );
-
   const measures = useMemo(
-    () =>
-      selectedBrand && selectedType && selectedArticle
-        ? [
-            ...new Set(
-              products
-                .filter(
-                  (p) =>
-                    p.brand === selectedBrand &&
-                    p.type === selectedType &&
-                    p.article_description === selectedArticle
-                )
-                .map((p) => p.measure)
-            ),
-          ].sort()
-        : [],
+    () => measuresFor(products, selectedBrand, selectedType, selectedArticle),
     [products, selectedBrand, selectedType, selectedArticle]
   );
-
   const packSizes = useMemo(
-    () =>
-      selectedBrand && selectedType && selectedArticle && selectedMeasure
-        ? [
-            ...new Set(
-              products
-                .filter(
-                  (p) =>
-                    p.brand === selectedBrand &&
-                    p.type === selectedType &&
-                    p.article_description === selectedArticle &&
-                    p.measure === selectedMeasure
-                )
-                .map((p) => String(p.pack_size))
-            ),
-          ].sort()
-        : [],
+    () => packSizesFor(products, selectedBrand, selectedType, selectedArticle, selectedMeasure),
     [products, selectedBrand, selectedType, selectedArticle, selectedMeasure]
   );
 
@@ -143,13 +106,13 @@ export default function StoreScreen() {
   const isFormComplete = !!(selectedBrand && selectedType && selectedArticle && selectedMeasure && selectedPackSize && quantity);
 
   const submitStock = async (): Promise<boolean> => {
-    const selectedProduct = products.find(
-      (p) =>
-        p.brand === selectedBrand &&
-        p.type === selectedType &&
-        p.article_description === selectedArticle &&
-        p.measure === selectedMeasure &&
-        String(p.pack_size) === selectedPackSize
+    const selectedProduct = findProduct(
+      products,
+      selectedBrand,
+      selectedType,
+      selectedArticle,
+      selectedMeasure,
+      selectedPackSize
     );
 
     if (!selectedProduct) {
@@ -158,83 +121,51 @@ export default function StoreScreen() {
     }
 
     setSubmitting(true);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return false; }
+
+    const record = {
+      user_id: user.id,
+      store_id: Number(storeId),
+      audit_id: auditId ? Number(auditId) : null,
+      product_id: selectedProduct.id,
+      brand: selectedBrand,
+      type: selectedType,
+      article_description: selectedArticle,
+      measure: selectedMeasure,
+      pack_size: Number(selectedPackSize),
+      quantity: Number(quantity),
+      unit,
+      price_updated: priceUpdated,
+      expiry_date: expiryDate ? expiryDate.toISOString().split('T')[0] : null,
+    };
+
+    const resetForm = () => {
+      setSelectedBrand('');
+      setSelectedType('');
+      setSelectedArticle('');
+      setSelectedMeasure('');
+      setSelectedPackSize('');
+      setQuantity('');
+      setUnit('shrinks');
+      setPriceUpdated(false);
+      setExpiryDate(null);
+      setShowDatePicker(false);
+    };
+
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { Alert.alert('Error', 'Not authenticated.'); return false; }
-
-      const record = {
-        user_id: user.id,
-        store_id: Number(storeId),
-        product_id: selectedProduct.id,
-        brand: selectedBrand,
-        type: selectedType,
-        article_description: selectedArticle,
-        measure: selectedMeasure,
-        pack_size: Number(selectedPackSize),
-        quantity: Number(quantity),
-        unit,
-        price_updated: priceUpdated,
-        expiry_date: expiryDate ? expiryDate.toISOString().split('T')[0] : null,
-      };
-
       const { error } = await supabase.from('stock_on_hand').insert(record);
-
       if (error) {
         Alert.alert('Saving offline', error.message);
         await enqueue('stock_on_hand', record);
       } else {
         await flushQueue();
       }
-
-      setSelectedBrand('');
-      setSelectedType('');
-      setSelectedArticle('');
-      setSelectedMeasure('');
-      setSelectedPackSize('');
-      setQuantity('');
-      setUnit('shrinks');
-      setPriceUpdated(false);
-      setExpiryDate(null);
-      setShowDatePicker(false);
+      resetForm();
       return true;
-    } catch (e: any) {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const selectedProduct2 = products.find(
-          (p) =>
-            p.brand === selectedBrand &&
-            p.type === selectedType &&
-            p.article_description === selectedArticle &&
-            p.measure === selectedMeasure &&
-            String(p.pack_size) === selectedPackSize
-        );
-        if (selectedProduct2) {
-          await enqueue('stock_on_hand', {
-            user_id: user.id,
-            store_id: Number(storeId),
-            product_id: selectedProduct2.id,
-            brand: selectedBrand,
-            type: selectedType,
-            article_description: selectedArticle,
-            measure: selectedMeasure,
-            pack_size: Number(selectedPackSize),
-            quantity: Number(quantity),
-            unit,
-            price_updated: priceUpdated,
-            expiry_date: expiryDate ? expiryDate.toISOString().split('T')[0] : null,
-          });
-        }
-      }
-      setSelectedBrand('');
-      setSelectedType('');
-      setSelectedArticle('');
-      setSelectedMeasure('');
-      setSelectedPackSize('');
-      setQuantity('');
-      setUnit('shrinks');
-      setPriceUpdated(false);
-      setExpiryDate(null);
-      setShowDatePicker(false);
+    } catch {
+      await enqueue('stock_on_hand', record);
+      resetForm();
       return true;
     } finally {
       setSubmitting(false);
@@ -250,7 +181,7 @@ export default function StoreScreen() {
   }
 
   return (
-    <ScrollView className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
+    <ScrollView ref={scrollRef} className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
       <Text className="text-white text-lg font-bold mb-1">{storeName}</Text>
       <Text className="text-gray-500 text-xs mb-6">{tradeChannel}</Text>
 
@@ -260,6 +191,7 @@ export default function StoreScreen() {
         selected={selectedBrand}
         onSelect={handleBrandSelect}
         placeholder="Search brand..."
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -269,6 +201,7 @@ export default function StoreScreen() {
         onSelect={handleTypeSelect}
         placeholder="Select type..."
         disabled={!selectedBrand}
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -278,6 +211,7 @@ export default function StoreScreen() {
         onSelect={handleArticleSelect}
         placeholder="Select article..."
         disabled={!selectedType}
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -287,6 +221,7 @@ export default function StoreScreen() {
         onSelect={handleMeasureSelect}
         placeholder="Select measure..."
         disabled={!selectedArticle}
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -296,6 +231,7 @@ export default function StoreScreen() {
         onSelect={setSelectedPackSize}
         placeholder="Select pack size..."
         disabled={!selectedMeasure}
+        scrollRef={scrollRef}
       />
 
       <View className="mb-4">
@@ -369,7 +305,7 @@ export default function StoreScreen() {
         <Text className="text-gray-400 text-xs mb-1.5 ml-1">Expiry Date</Text>
         <TouchableOpacity
           className="bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 justify-center"
-          onPress={() => setShowDatePicker(!showDatePicker)}
+          onPress={() => setShowDatePicker(true)}
         >
           <Text className={`text-sm ${expiryDate ? 'text-white' : 'text-gray-500'}`}>
             {expiryDate
@@ -379,75 +315,20 @@ export default function StoreScreen() {
         </TouchableOpacity>
 
         {showDatePicker && (
-          <View className="bg-gray-800 border border-gray-700 rounded-lg mt-1 p-4">
-            <View className="flex-row items-center justify-between mb-3">
-              <TouchableOpacity onPress={() => {
-                if (pickerMonth === 0) { setPickerMonth(11); setPickerYear(pickerYear - 1); }
-                else setPickerMonth(pickerMonth - 1);
-              }}>
-                <Text className="text-blue-400 text-lg px-2">{'<'}</Text>
-              </TouchableOpacity>
-              <Text className="text-white text-sm font-semibold">
-                {new Date(pickerYear, pickerMonth).toLocaleDateString('en-ZA', { month: 'long', year: 'numeric' })}
-              </Text>
-              <TouchableOpacity onPress={() => {
-                if (pickerMonth === 11) { setPickerMonth(0); setPickerYear(pickerYear + 1); }
-                else setPickerMonth(pickerMonth + 1);
-              }}>
-                <Text className="text-blue-400 text-lg px-2">{'>'}</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View className="flex-row mb-1">
-              {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
-                <View key={d} className="flex-1 items-center">
-                  <Text className="text-gray-500 text-xs">{d}</Text>
-                </View>
-              ))}
-            </View>
-
-            {(() => {
-              const firstDay = new Date(pickerYear, pickerMonth, 1).getDay();
-              const daysInMonth = new Date(pickerYear, pickerMonth + 1, 0).getDate();
-              const weeks: (number | null)[][] = [];
-              let week: (number | null)[] = Array(firstDay).fill(null);
-              for (let d = 1; d <= daysInMonth; d++) {
-                week.push(d);
-                if (week.length === 7) { weeks.push(week); week = []; }
+          <DateTimePicker
+            value={expiryDate ?? new Date()}
+            mode="date"
+            display={Platform.OS === 'ios' ? 'inline' : 'default'}
+            onChange={(event, date) => {
+              if (Platform.OS !== 'ios') setShowDatePicker(false);
+              if (event.type === 'set' && date) {
+                setExpiryDate(date);
+                if (Platform.OS === 'ios') setShowDatePicker(false);
+              } else if (event.type === 'dismissed') {
+                setShowDatePicker(false);
               }
-              if (week.length > 0) {
-                while (week.length < 7) week.push(null);
-                weeks.push(week);
-              }
-              return weeks.map((w, wi) => (
-                <View key={wi} className="flex-row">
-                  {w.map((day, di) => {
-                    const isSelected = expiryDate &&
-                      day === expiryDate.getDate() &&
-                      pickerMonth === expiryDate.getMonth() &&
-                      pickerYear === expiryDate.getFullYear();
-                    return (
-                      <TouchableOpacity
-                        key={di}
-                        className={`flex-1 items-center py-2 rounded ${isSelected ? 'bg-blue-600' : ''}`}
-                        onPress={() => {
-                          if (day) {
-                            setExpiryDate(new Date(pickerYear, pickerMonth, day));
-                            setShowDatePicker(false);
-                          }
-                        }}
-                        disabled={!day}
-                      >
-                        <Text className={`text-sm ${day ? (isSelected ? 'text-white font-bold' : 'text-white') : 'text-transparent'}`}>
-                          {day ?? ''}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              ));
-            })()}
-          </View>
+            }}
+          />
         )}
       </View>
 
@@ -479,7 +360,7 @@ export default function StoreScreen() {
             if (isFormComplete) {
               await submitStock();
             }
-            router.push({ pathname: '/orders', params: { storeId, storeName } });
+            router.push({ pathname: '/orders', params: { storeId, storeName, auditId, auditStartedAt } });
           }}
         >
           <Text className="text-white text-sm font-semibold">Go to Orders</Text>

@@ -1,0 +1,80 @@
+-- Required schema additions for clock in/out and audit start/end features.
+-- Run these against your Supabase database before deploying the new build.
+
+-- 1. time_entries: one row per shift (clock-in / clock-out)
+create table if not exists public.time_entries (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  store_id bigint references public.stores(id) on delete set null,
+  clocked_in_at timestamptz not null default now(),
+  clocked_out_at timestamptz,
+  duration_seconds integer,
+  created_at timestamptz not null default now()
+);
+
+alter table public.time_entries
+  add column if not exists store_id bigint references public.stores(id) on delete set null;
+
+create index if not exists time_entries_user_idx
+  on public.time_entries(user_id, clocked_in_at desc);
+create index if not exists time_entries_store_idx
+  on public.time_entries(store_id, clocked_in_at desc);
+
+alter table public.time_entries enable row level security;
+
+drop policy if exists "Users manage their own time entries" on public.time_entries;
+create policy "Users manage their own time entries"
+  on public.time_entries
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- 2. audits: add started_at, ended_at, duration_seconds
+alter table public.audits
+  add column if not exists started_at timestamptz,
+  add column if not exists ended_at timestamptz,
+  add column if not exists duration_seconds integer;
+
+-- 3. audit_id FK on every child table that belongs to an audit.
+--    Nullable because older rows captured before this change have no parent audit.
+--    on delete set null so deleting an audit row doesn't cascade-delete the data —
+--    flip to `on delete cascade` if you want stricter integrity.
+alter table public.stock_on_hand
+  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+
+alter table public.orders
+  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+
+alter table public.competitor_activity
+  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+
+alter table public.in_store_activity
+  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+
+alter table public.trade_evaluation
+  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+
+create index if not exists stock_on_hand_audit_idx       on public.stock_on_hand(audit_id);
+create index if not exists orders_audit_idx              on public.orders(audit_id);
+create index if not exists competitor_activity_audit_idx on public.competitor_activity(audit_id);
+create index if not exists in_store_activity_audit_idx   on public.in_store_activity(audit_id);
+create index if not exists trade_evaluation_audit_idx    on public.trade_evaluation(audit_id);
+
+-- 4. Storage buckets for photo uploads (used by in-store-activity and competitor-activity).
+insert into storage.buckets (id, name, public)
+values
+  ('in-store-photos', 'in-store-photos', true),
+  ('competitor-photos', 'competitor-photos', true)
+on conflict (id) do update set public = excluded.public;
+
+-- Authenticated users may upload to these buckets. Public read is implicit because the buckets
+-- are public — a SELECT policy is unnecessary.
+drop policy if exists "Field users upload in-store photos" on storage.objects;
+create policy "Field users upload in-store photos"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = 'in-store-photos');
+
+drop policy if exists "Field users upload competitor photos" on storage.objects;
+create policy "Field users upload competitor photos"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = 'competitor-photos');

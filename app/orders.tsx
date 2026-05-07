@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,16 +10,26 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { getProducts, Product } from '../lib/products';
+import {
+  uniqueBrands,
+  typesForBrand,
+  articlesFor,
+  measuresFor,
+  packSizesFor,
+  findProduct,
+} from '../lib/product-cascade';
 import { supabase } from '../lib/supabase';
-import { enqueue, flushQueue, getPendingCount } from '../lib/offline-queue';
+import { enqueue, flushQueue } from '../lib/offline-queue';
 import Dropdown from '../components/Dropdown';
 import AnimatedButton from '../components/AnimatedButton';
 
 export default function OrdersScreen() {
   const router = useRouter();
-  const { storeId, storeName } = useLocalSearchParams<{
+  const { storeId, storeName, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
+    auditId: string;
+    auditStartedAt: string;
   }>();
 
   const [products, setProducts] = useState<Product[]>([]);
@@ -32,6 +42,7 @@ export default function OrdersScreen() {
   const [selectedPackSize, setSelectedPackSize] = useState('');
   const [quantity, setQuantity] = useState('');
   const [unit, setUnit] = useState<'shrinks' | 'cases'>('shrinks');
+  const scrollRef = useRef<ScrollView>(null);
 
   useEffect(() => {
     getProducts()
@@ -40,69 +51,21 @@ export default function OrdersScreen() {
       .finally(() => setLoadingProducts(false));
   }, []);
 
-  const brands = useMemo(
-    () => [...new Set(products.map((p) => p.brand))].sort(),
-    [products]
-  );
-
+  const brands = useMemo(() => uniqueBrands(products), [products]);
   const types = useMemo(
-    () =>
-      selectedBrand
-        ? [...new Set(products.filter((p) => p.brand === selectedBrand).map((p) => p.type))].sort()
-        : [],
+    () => typesForBrand(products, selectedBrand),
     [products, selectedBrand]
   );
-
   const articles = useMemo(
-    () =>
-      selectedBrand && selectedType
-        ? [
-            ...new Set(
-              products
-                .filter((p) => p.brand === selectedBrand && p.type === selectedType)
-                .map((p) => p.article_description)
-            ),
-          ].sort()
-        : [],
+    () => articlesFor(products, selectedBrand, selectedType),
     [products, selectedBrand, selectedType]
   );
-
   const measures = useMemo(
-    () =>
-      selectedBrand && selectedType && selectedArticle
-        ? [
-            ...new Set(
-              products
-                .filter(
-                  (p) =>
-                    p.brand === selectedBrand &&
-                    p.type === selectedType &&
-                    p.article_description === selectedArticle
-                )
-                .map((p) => p.measure)
-            ),
-          ].sort()
-        : [],
+    () => measuresFor(products, selectedBrand, selectedType, selectedArticle),
     [products, selectedBrand, selectedType, selectedArticle]
   );
-
   const packSizes = useMemo(
-    () =>
-      selectedBrand && selectedType && selectedArticle && selectedMeasure
-        ? [
-            ...new Set(
-              products
-                .filter(
-                  (p) =>
-                    p.brand === selectedBrand &&
-                    p.type === selectedType &&
-                    p.article_description === selectedArticle &&
-                    p.measure === selectedMeasure
-                )
-                .map((p) => String(p.pack_size))
-            ),
-          ].sort()
-        : [],
+    () => packSizesFor(products, selectedBrand, selectedType, selectedArticle, selectedMeasure),
     [products, selectedBrand, selectedType, selectedArticle, selectedMeasure]
   );
 
@@ -145,13 +108,13 @@ export default function OrdersScreen() {
   };
 
   const submitOrder = async (): Promise<boolean> => {
-    const selectedProduct = products.find(
-      (p) =>
-        p.brand === selectedBrand &&
-        p.type === selectedType &&
-        p.article_description === selectedArticle &&
-        p.measure === selectedMeasure &&
-        String(p.pack_size) === selectedPackSize
+    const selectedProduct = findProduct(
+      products,
+      selectedBrand,
+      selectedType,
+      selectedArticle,
+      selectedMeasure,
+      selectedPackSize
     );
 
     if (!selectedProduct) {
@@ -160,60 +123,35 @@ export default function OrdersScreen() {
     }
 
     setSubmitting(true);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return false; }
+
+    const record = {
+      user_id: user.id,
+      store_id: Number(storeId),
+      audit_id: auditId ? Number(auditId) : null,
+      product_id: selectedProduct.id,
+      brand: selectedBrand,
+      type: selectedType,
+      article_description: selectedArticle,
+      measure: selectedMeasure,
+      pack_size: Number(selectedPackSize),
+      quantity: Number(quantity),
+      unit,
+    };
+
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { Alert.alert('Error', 'Not authenticated.'); return false; }
-
-      const record = {
-        user_id: user.id,
-        store_id: Number(storeId),
-        product_id: selectedProduct.id,
-        brand: selectedBrand,
-        type: selectedType,
-        article_description: selectedArticle,
-        measure: selectedMeasure,
-        pack_size: Number(selectedPackSize),
-        quantity: Number(quantity),
-        unit,
-      };
-
       const { error } = await supabase.from('orders').insert(record);
-
       if (error) {
         Alert.alert('Saving offline', error.message);
         await enqueue('orders', record);
       } else {
         await flushQueue();
       }
-
       resetForm();
       return true;
-    } catch (e: any) {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const selectedProduct2 = products.find(
-          (p) =>
-            p.brand === selectedBrand &&
-            p.type === selectedType &&
-            p.article_description === selectedArticle &&
-            p.measure === selectedMeasure &&
-            String(p.pack_size) === selectedPackSize
-        );
-        if (selectedProduct2) {
-          await enqueue('orders', {
-            user_id: user.id,
-            store_id: Number(storeId),
-            product_id: selectedProduct2.id,
-            brand: selectedBrand,
-            type: selectedType,
-            article_description: selectedArticle,
-            measure: selectedMeasure,
-            pack_size: Number(selectedPackSize),
-            quantity: Number(quantity),
-            unit,
-          });
-        }
-      }
+    } catch {
+      await enqueue('orders', record);
       resetForm();
       return true;
     } finally {
@@ -230,7 +168,7 @@ export default function OrdersScreen() {
   }
 
   return (
-    <ScrollView className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
+    <ScrollView ref={scrollRef} className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
       <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace('/home')}>
         <Text className="text-blue-400 text-sm mb-6">{'< Back'}</Text>
       </TouchableOpacity>
@@ -244,6 +182,7 @@ export default function OrdersScreen() {
         selected={selectedBrand}
         onSelect={handleBrandSelect}
         placeholder="Search brand..."
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -253,6 +192,7 @@ export default function OrdersScreen() {
         onSelect={handleTypeSelect}
         placeholder="Select type..."
         disabled={!selectedBrand}
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -262,6 +202,7 @@ export default function OrdersScreen() {
         onSelect={handleArticleSelect}
         placeholder="Select article..."
         disabled={!selectedType}
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -271,6 +212,7 @@ export default function OrdersScreen() {
         onSelect={handleMeasureSelect}
         placeholder="Select measure..."
         disabled={!selectedArticle}
+        scrollRef={scrollRef}
       />
 
       <Dropdown
@@ -280,6 +222,7 @@ export default function OrdersScreen() {
         onSelect={setSelectedPackSize}
         placeholder="Select pack size..."
         disabled={!selectedMeasure}
+        scrollRef={scrollRef}
       />
 
       <View className="mb-4">
@@ -351,7 +294,7 @@ export default function OrdersScreen() {
             if (isFormComplete) {
               await submitOrder();
             }
-            router.push({ pathname: '/competitor-activity', params: { storeId, storeName } });
+            router.push({ pathname: '/competitor-activity', params: { storeId, storeName, auditId, auditStartedAt } });
           }}
         >
           <Text className="text-white text-sm font-semibold">Go to Competitor Activity</Text>

@@ -1,10 +1,9 @@
+import * as FileSystem from 'expo-file-system/legacy';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import * as FileSystem from 'expo-file-system';
 import { supabase } from './supabase';
 
 const MAX_WIDTH = 1024;
 const JPEG_QUALITY = 0.6;
-const UPLOAD_URL = 'http://dashboard.stratetigicbw.com/api/photos/upload';
 
 export async function resizePhoto(uri: string): Promise<string> {
   const result = await manipulateAsync(
@@ -15,43 +14,51 @@ export async function resizePhoto(uri: string): Promise<string> {
   return result.uri;
 }
 
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export async function uploadFile(
+  uri: string,
+  bucket: string,
+  filePath: string,
+  onProgress?: (fraction: number) => void
+): Promise<string> {
+  if (onProgress) onProgress(0);
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  console.log('[upload] session present?', !!sessionData.session, 'user:', sessionData.session?.user?.id ?? 'none');
+
+  const base64 = await FileSystem.readAsStringAsync(uri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  const bytes = base64ToBytes(base64);
+
+  const { error } = await supabase.storage
+    .from(bucket)
+    .upload(filePath, bytes, {
+      contentType: 'image/jpeg',
+      upsert: true,
+    });
+
+  if (error) throw new Error(`Upload failed: ${error.message}`);
+
+  if (onProgress) onProgress(1);
+  const { data } = supabase.storage.from(bucket).getPublicUrl(filePath);
+  return data.publicUrl;
+}
+
 export async function uploadPhoto(
   uri: string,
   bucket: string,
-  filePath: string
+  filePath: string,
+  onProgress?: (fraction: number) => void
 ): Promise<string> {
-  const resizedUri = await resizePhoto(uri);
-
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) throw new Error('Not authenticated');
-
-  const fileInfo = await FileSystem.getInfoAsync(resizedUri);
-  if (!fileInfo.exists) throw new Error('Resized file not found');
-
-  const formData = new FormData();
-  formData.append('file', {
-    uri: resizedUri,
-    name: 'photo.jpg',
-    type: 'image/jpeg',
-  } as any);
-  formData.append('bucket', bucket);
-  formData.append('path', filePath);
-
-  const response = await fetch(UPLOAD_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${session.access_token}`,
-    },
-    body: formData,
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Upload failed: ${text}`);
-  }
-
-  const result = await response.json();
-  return result.path;
+  const resized = await resizePhoto(uri);
+  return uploadFile(resized, bucket, filePath, onProgress);
 }
 
 export function buildFolderName(storeName: string): string {

@@ -1,9 +1,9 @@
 {
   "expo": {
-    "name": "SI",
+    "name": "Strategic Merchandising App",
     "slug": "si",
     "scheme": "si",
-    "version": "1.0.0",
+    "version": "1.6.1",
     "platforms": [
       "ios",
       "android",
@@ -44,9 +44,12 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": "Allow SI to access your camera to capture store photos."
+          "cameraPermission": "Allow SI to access your camera to capture store photos.",
+          "photosPermission": "Allow SI to access your photo library to attach store photos."
         }
-      ]
+      ],
+      "@react-native-community/datetimepicker",
+      "@sentry/react-native"
     ],
     "extra": {
       "eas": {

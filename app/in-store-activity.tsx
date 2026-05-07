@@ -13,42 +13,65 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
 import { uploadPhoto, buildFolderName } from '../lib/photos';
+import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
 import AnimatedButton from '../components/AnimatedButton';
 
 export default function InStoreActivityScreen() {
   const router = useRouter();
-  const { storeId, storeName } = useLocalSearchParams<{
+  const { storeId, storeName, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
+    auditId: string;
+    auditStartedAt: string;
   }>();
 
   const [photos, setPhotos] = useState<(string | null)[]>([null, null, null, null]);
   const [summary, setSummary] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [progress, setProgress] = useState<{ index: number; total: number; fraction: number } | null>(null);
 
   const folderRef = buildFolderName(storeName ?? 'store');
 
-  const pickPhoto = async (index: number) => {
-    if (submitted) return;
+  const setPhotoAt = (index: number, uri: string) => {
+    setPhotos((prev) => {
+      const updated = [...prev];
+      updated[index] = uri;
+      return updated;
+    });
+  };
+
+  const takeFromCamera = async (index: number) => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
       Alert.alert('Permission denied', 'Camera access is required to take photos.');
       return;
     }
+    const result = await ImagePicker.launchCameraAsync({ quality: 0.7, allowsEditing: false });
+    if (!result.canceled && result.assets[0]) setPhotoAt(index, result.assets[0].uri);
+  };
 
-    const result = await ImagePicker.launchCameraAsync({
+  const pickFromLibrary = async (index: number) => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission denied', 'Photo library access is required.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
       quality: 0.7,
       allowsEditing: false,
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
     });
+    if (!result.canceled && result.assets[0]) setPhotoAt(index, result.assets[0].uri);
+  };
 
-    if (!result.canceled && result.assets[0]) {
-      setPhotos((prev) => {
-        const updated = [...prev];
-        updated[index] = result.assets[0].uri;
-        return updated;
-      });
-    }
+  const pickPhoto = (index: number) => {
+    if (submitted) return;
+    Alert.alert('Add photo', undefined, [
+      { text: 'Take photo', onPress: () => takeFromCamera(index) },
+      { text: 'Choose from library', onPress: () => pickFromLibrary(index) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   const handleSubmit = async () => {
@@ -64,23 +87,32 @@ export default function InStoreActivityScreen() {
     }
 
     setSubmitting(true);
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { Alert.alert('Error', 'Not authenticated.'); return; }
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return; }
 
-      const photoPaths: (string | null)[] = [];
-      for (let i = 0; i < photos.length; i++) {
-        if (photos[i]) {
-          const path = await uploadPhoto(photos[i]!, 'in-store-photos', `${folderRef}/photo_${i + 1}.jpg`);
-          photoPaths.push(path);
-        } else {
-          photoPaths.push(null);
-        }
+    const filledIndexes = photos
+      .map((p, i) => (p ? i : -1))
+      .filter((i) => i >= 0);
+
+    try {
+      const totalUploads = filledIndexes.length;
+      const photoPaths: (string | null)[] = [null, null, null, null];
+      for (let n = 0; n < filledIndexes.length; n++) {
+        const i = filledIndexes[n];
+        setProgress({ index: n + 1, total: totalUploads, fraction: 0 });
+        const path = await uploadPhoto(
+          photos[i]!,
+          'in-store-photos',
+          `${folderRef}/photo_${i + 1}.jpg`,
+          (f) => setProgress({ index: n + 1, total: totalUploads, fraction: f })
+        );
+        photoPaths[i] = path;
       }
 
       const { error } = await supabase.from('in_store_activity').insert({
         user_id: user.id,
         store_id: Number(storeId),
+        audit_id: auditId ? Number(auditId) : null,
         photo_1_path: photoPaths[0],
         photo_2_path: photoPaths[1],
         photo_3_path: photoPaths[2],
@@ -88,16 +120,44 @@ export default function InStoreActivityScreen() {
         summary: summary || null,
       });
 
-      if (error) {
-        Alert.alert('Error', error.message);
-      } else {
-        Alert.alert('Saved', 'In-store activity captured successfully.');
-        setSubmitted(true);
-      }
+      if (error) throw new Error(error.message);
+
+      Alert.alert('Saved', 'In-store activity captured successfully.');
+      setSubmitted(true);
     } catch (e: any) {
-      Alert.alert('Error', e.message ?? 'Something went wrong');
+      try {
+        const photoSpecs = [];
+        for (const i of filledIndexes) {
+          const persisted = await persistPhoto(photos[i]!);
+          photoSpecs.push({
+            localPath: persisted,
+            bucket: 'in-store-photos',
+            remotePath: `${folderRef}/photo_${i + 1}.jpg`,
+            recordField: `photo_${i + 1}_path`,
+          });
+        }
+        await enqueuePhotoSubmission({
+          table: 'in_store_activity',
+          photos: photoSpecs,
+          recordTemplate: {
+            user_id: user.id,
+            store_id: Number(storeId),
+            audit_id: auditId ? Number(auditId) : null,
+            photo_1_path: null,
+            photo_2_path: null,
+            photo_3_path: null,
+            photo_4_path: null,
+            summary: summary || null,
+          },
+        });
+        Alert.alert('Saved offline', 'Will upload when network is available.');
+        setSubmitted(true);
+      } catch (queueErr: any) {
+        Alert.alert('Error', queueErr.message ?? e.message ?? 'Something went wrong');
+      }
     } finally {
       setSubmitting(false);
+      setProgress(null);
     }
   };
 
@@ -117,7 +177,7 @@ export default function InStoreActivityScreen() {
             <TouchableOpacity
               className="bg-gray-800 border border-gray-700 rounded-lg h-40 items-center justify-center overflow-hidden"
               onPress={() => pickPhoto(index)}
-              disabled={submitted}
+              disabled={submitted || submitting}
             >
               {photo ? (
                 <Image source={{ uri: photo }} className="w-full h-full" resizeMode="cover" />
@@ -158,6 +218,14 @@ export default function InStoreActivityScreen() {
           )}
         </AnimatedButton>
 
+        {progress && (
+          <View className="absolute -top-6 left-0 right-0 items-center">
+            <Text className="text-gray-400 text-xs">
+              Uploading photo {progress.index} of {progress.total} — {Math.round(progress.fraction * 100)}%
+            </Text>
+          </View>
+        )}
+
         <AnimatedButton
           className="flex-1 h-12 bg-red-400/80 rounded-lg items-center justify-center"
           onPress={async () => {
@@ -165,7 +233,7 @@ export default function InStoreActivityScreen() {
             if (!submitted && hasAnyPhoto) {
               await handleSubmit();
             }
-            router.push({ pathname: '/trade-evaluation', params: { storeId, storeName } });
+            router.push({ pathname: '/trade-evaluation', params: { storeId, storeName, auditId, auditStartedAt } });
           }}
         >
           <Text className="text-white text-sm font-semibold">Go to Trade Evaluation</Text>

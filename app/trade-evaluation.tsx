@@ -10,13 +10,18 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { supabase } from '../lib/supabase';
+import { enqueueDbInsert } from '../lib/offline-queue';
+import { endAudit } from '../lib/audits';
+import { formatDuration } from '../lib/time-entries';
 import AnimatedButton from '../components/AnimatedButton';
 
 export default function TradeEvaluationScreen() {
   const router = useRouter();
-  const { storeId, storeName } = useLocalSearchParams<{
+  const { storeId, storeName, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
+    auditId: string;
+    auditStartedAt: string;
   }>();
 
   const [summary, setSummary] = useState('');
@@ -32,26 +37,56 @@ export default function TradeEvaluationScreen() {
     }
 
     setSubmitting(true);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return; }
+
+    const record = {
+      user_id: user.id,
+      store_id: Number(storeId),
+      audit_id: auditId ? Number(auditId) : null,
+      summary: summary.trim(),
+    };
+
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { Alert.alert('Error', 'Not authenticated.'); return; }
-
-      const { error } = await supabase.from('trade_evaluation').insert({
-        user_id: user.id,
-        store_id: Number(storeId),
-        summary: summary.trim(),
-      });
-
-      if (error) {
-        Alert.alert('Error', error.message);
-      } else {
-        Alert.alert('Saved', 'Trade evaluation captured successfully.');
-        setSubmitted(true);
-      }
+      const { error } = await supabase.from('trade_evaluation').insert(record);
+      if (error) throw new Error(error.message);
+      Alert.alert('Saved', 'Trade evaluation captured successfully.');
+      setSubmitted(true);
     } catch (e: any) {
-      Alert.alert('Error', e.message ?? 'Something went wrong');
+      try {
+        await enqueueDbInsert('trade_evaluation', record);
+        Alert.alert('Saved offline', 'Will upload when network is available.');
+        setSubmitted(true);
+      } catch (queueErr: any) {
+        Alert.alert('Error', queueErr.message ?? e.message ?? 'Something went wrong');
+      }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleEndAudit = async () => {
+    if (summary.trim() && !submitted) {
+      await handleSave();
+    }
+
+    if (!auditId || !auditStartedAt) {
+      Alert.alert('Error', 'Audit was not started — return to home and start a new audit.');
+      return;
+    }
+
+    setCompleting(true);
+    try {
+      const durationSeconds = await endAudit(Number(auditId), auditStartedAt);
+      Alert.alert(
+        'Audit Complete',
+        `Duration: ${formatDuration(durationSeconds)}.`,
+        [{ text: 'OK', onPress: () => router.replace('/home') }]
+      );
+    } catch (e: any) {
+      Alert.alert('Error', e.message ?? 'Could not end the audit. Try again when online.');
+    } finally {
+      setCompleting(false);
     }
   };
 
@@ -97,39 +132,12 @@ export default function TradeEvaluationScreen() {
             completing ? 'bg-blue-800/50' : 'bg-blue-600'
           }`}
           disabled={completing}
-          onPress={async () => {
-            if (summary.trim() && !submitted) {
-              await handleSave();
-            }
-
-            setCompleting(true);
-            try {
-              const { data: { user } } = await supabase.auth.getUser();
-              if (!user) { Alert.alert('Error', 'Not authenticated.'); return; }
-
-              const { error } = await supabase.from('audits').insert({
-                user_id: user.id,
-                store_id: Number(storeId),
-              });
-
-              if (error) {
-                Alert.alert('Error', error.message);
-              } else {
-                Alert.alert('Audit Complete', 'Store audit has been completed.', [
-                  { text: 'OK', onPress: () => router.replace('/home') },
-                ]);
-              }
-            } catch (e: any) {
-              Alert.alert('Error', e.message ?? 'Something went wrong');
-            } finally {
-              setCompleting(false);
-            }
-          }}
+          onPress={handleEndAudit}
         >
           {completing ? (
             <ActivityIndicator color="#fff" size="small" />
           ) : (
-            <Text className="text-white text-sm font-semibold">Complete Audit</Text>
+            <Text className="text-white text-sm font-semibold">End Audit</Text>
           )}
         </AnimatedButton>
       </View>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,40 +10,82 @@ import {
   Alert,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import * as LocalAuthentication from 'expo-local-authentication';
+import NetInfo from '@react-native-community/netinfo';
 import { supabase } from '../lib/supabase';
+import {
+  cacheCredentials,
+  cacheSession,
+  getCachedEmail,
+  hasCachedCredentials,
+  restoreCachedSession,
+  verifyOfflineCredentials,
+} from '../lib/offline-auth';
 import AnimatedButton from './AnimatedButton';
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
+  const [hasCached, setHasCached] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    NetInfo.fetch().then((state) => setIsOnline(!!state.isConnected));
+    const unsub = NetInfo.addEventListener((state) => {
+      setIsOnline(!!state.isConnected);
+    });
+    hasCachedCredentials().then(setHasCached);
+    getCachedEmail().then((e) => {
+      if (e) setEmail((cur) => cur || e);
+    });
+    return unsub;
+  }, []);
+
+  const onlineLogin = async () => {
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) {
+      Alert.alert('Error', error.message);
+      return false;
+    }
+    await cacheCredentials(email, password);
+    const { data } = await supabase.auth.getSession();
+    if (data.session) await cacheSession(data.session);
+    return true;
+  };
+
+  const offlineLogin = async () => {
+    const ok = await verifyOfflineCredentials(email, password);
+    if (!ok) {
+      Alert.alert(
+        'Offline sign-in failed',
+        hasCached
+          ? 'Email or password does not match cached credentials.'
+          : 'You must sign in online at least once before using offline mode.'
+      );
+      return false;
+    }
+    const restored = await restoreCachedSession();
+    if (!restored) {
+      Alert.alert(
+        'Offline sign-in failed',
+        'No saved session is available. Connect to the internet to sign in.'
+      );
+      return false;
+    }
+    return true;
+  };
 
   const handleLogin = async () => {
     if (!email || !password) return;
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const ok = isOnline ? await onlineLogin() : await offlineLogin();
     setLoading(false);
-    if (error) {
-      Alert.alert('Error', error.message);
-    } else {
-      // Enable biometric for future logins
-      const hasHardware = await LocalAuthentication.hasHardwareAsync();
-      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-      if (hasHardware && isEnrolled) {
-        if (Platform.OS === 'web') {
-          localStorage.setItem('biometric_enabled', 'true');
-        } else {
-          const SecureStore = require('expo-secure-store');
-          await SecureStore.setItemAsync('biometric_enabled', 'true');
-        }
-      }
-      router.replace('/home');
-    }
+    if (ok) router.replace('/home');
   };
 
   const isDisabled = !email || !password || loading;
+  const offlineButFirstTime = !isOnline && !hasCached;
 
   return (
     <KeyboardAvoidingView
@@ -55,6 +97,16 @@ export default function LoginScreen() {
         <Text className="text-white text-3xl font-bold tracking-widest">INNOVATIONS</Text>
       </View>
       <Text className="text-gray-400 text-sm mb-6">Sign in to your account</Text>
+
+      {!isOnline && (
+        <View className="bg-amber-600/20 border border-amber-600/40 rounded-lg px-3 py-2 mb-4">
+          <Text className="text-amber-300 text-xs">
+            {hasCached
+              ? 'Offline mode — using cached credentials.'
+              : 'No internet connection. You must be online for first sign-in.'}
+          </Text>
+        </View>
+      )}
 
       <Text className="text-gray-400 text-xs mb-1.5 ml-1">Email</Text>
       <TextInput
@@ -80,15 +132,17 @@ export default function LoginScreen() {
 
       <AnimatedButton
         className={`h-12 rounded-lg items-center justify-center ${
-          isDisabled ? 'bg-blue-800/50' : 'bg-blue-600'
+          isDisabled || offlineButFirstTime ? 'bg-blue-800/50' : 'bg-blue-600'
         }`}
         onPress={handleLogin}
-        disabled={isDisabled}
+        disabled={isDisabled || offlineButFirstTime}
       >
         {loading ? (
           <ActivityIndicator color="#fff" size="small" />
         ) : (
-          <Text className="text-white text-sm font-semibold">Sign In</Text>
+          <Text className="text-white text-sm font-semibold">
+            {isOnline ? 'Sign In' : 'Sign In (offline)'}
+          </Text>
         )}
       </AnimatedButton>
 

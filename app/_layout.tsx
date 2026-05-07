@@ -1,13 +1,20 @@
 import "../global.css";
 import { useEffect, useState, useRef } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { supabase } from '../lib/supabase';
-import { startQueueListener } from '../lib/offline-queue';
+import { startQueueListener, flushQueue } from '../lib/offline-queue';
+import { initSentry, ErrorBoundary } from '../lib/sentry';
+import { cacheSession } from '../lib/offline-auth';
+import { hasCompletedOnboarding } from '../lib/onboarding';
+import UpdateGate from '../components/UpdateGate';
+import UploadIndicator from '../components/UploadIndicator';
+
+initSentry();
 
 const SESSION_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
-const AUTHED_ROUTES = ['home', 'store', 'orders', 'competitor-activity', 'in-store-activity', 'trade-evaluation'];
+const AUTHED_ROUTES = ['home', 'store', 'orders', 'competitor-activity', 'in-store-activity', 'trade-evaluation', 'onboarding'];
 const BIOMETRIC_KEY = 'biometric_enabled';
 
 async function isBiometricEnabled(): Promise<boolean> {
@@ -19,15 +26,6 @@ async function isBiometricEnabled(): Promise<boolean> {
   return val === 'true';
 }
 
-async function setBiometricEnabled(): Promise<void> {
-  if (Platform.OS === 'web') {
-    localStorage.setItem(BIOMETRIC_KEY, 'true');
-    return;
-  }
-  const SecureStore = require('expo-secure-store');
-  await SecureStore.setItemAsync(BIOMETRIC_KEY, 'true');
-}
-
 export default function RootLayout() {
   const router = useRouter();
   const segments = useSegments();
@@ -36,11 +34,13 @@ export default function RootLayout() {
 
   useEffect(() => {
     startQueueListener();
+    flushQueue().catch(() => {});
   }, []);
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (session) {
+        cacheSession(session).catch(() => {});
         const signedInAt = new Date(session.user.last_sign_in_at ?? 0).getTime();
         const elapsed = Date.now() - signedInAt;
         if (elapsed >= SESSION_DURATION_MS) {
@@ -54,6 +54,12 @@ export default function RootLayout() {
         // Check if biometric verification is needed
         if (!biometricChecked.current) {
           biometricChecked.current = true;
+          const onboarded = await hasCompletedOnboarding();
+          if (!onboarded) {
+            setBiometricVerified(true);
+            if (segments[0] !== 'onboarding') router.replace('/onboarding/welcome');
+            return;
+          }
           const enabled = await isBiometricEnabled();
           const hasHardware = await LocalAuthentication.hasHardwareAsync();
           const isEnrolled = await LocalAuthentication.isEnrolledAsync();
@@ -72,11 +78,7 @@ export default function RootLayout() {
               supabase.auth.signOut();
             }
           } else {
-            // No biometric — first login or not available
             setBiometricVerified(true);
-            if (hasHardware && isEnrolled) {
-              await setBiometricEnabled();
-            }
             if (!AUTHED_ROUTES.includes(segments[0] as string)) router.replace('/home');
           }
         } else if (biometricVerified) {
@@ -97,9 +99,16 @@ export default function RootLayout() {
   }, [segments, biometricVerified]);
 
   return (
-    <Stack screenOptions={{
-      headerShown: false,
-      animation: 'fade',
-    }} />
+    <ErrorBoundary>
+      <UpdateGate>
+        <View style={{ flex: 1 }}>
+          <Stack screenOptions={{
+            headerShown: false,
+            animation: 'fade',
+          }} />
+          <UploadIndicator />
+        </View>
+      </UpdateGate>
+    </ErrorBoundary>
   );
 }

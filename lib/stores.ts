@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from './supabase';
 
 export type Store = {
@@ -21,7 +22,6 @@ async function readCache(): Promise<CacheEntry | null> {
       const raw = localStorage.getItem(CACHE_KEY);
       return raw ? JSON.parse(raw) : null;
     }
-    const FileSystem = require('expo-file-system');
     const path = FileSystem.documentDirectory + 'stores_cache.json';
     const info = await FileSystem.getInfoAsync(path);
     if (!info.exists) return null;
@@ -39,7 +39,6 @@ async function writeCache(data: Store[]): Promise<void> {
       localStorage.setItem(CACHE_KEY, JSON.stringify(entry));
       return;
     }
-    const FileSystem = require('expo-file-system');
     const path = FileSystem.documentDirectory + 'stores_cache.json';
     await FileSystem.writeAsStringAsync(path, JSON.stringify(entry));
   } catch {}

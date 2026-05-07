@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, RefObject } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView } from 'react-native';
 
 type DropdownProps = {
@@ -8,11 +8,13 @@ type DropdownProps = {
   onSelect: (item: string) => void;
   placeholder: string;
   disabled?: boolean;
+  scrollRef?: RefObject<ScrollView | null>;
 };
 
-export default function Dropdown({ label, items, selected, onSelect, placeholder, disabled }: DropdownProps) {
+export default function Dropdown({ label, items, selected, onSelect, placeholder, disabled, scrollRef }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const yOffset = useRef(0);
 
   const filtered = items.filter((item) =>
     item.toLowerCase().includes(search.toLowerCase())
@@ -24,6 +26,16 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
     setOpen(false);
   };
 
+  const handleFocus = () => {
+    if (disabled) return;
+    setOpen(true);
+    if (!scrollRef?.current) return;
+    // Delay to let the keyboard begin showing and the ScrollView resize.
+    setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: Math.max(0, yOffset.current - 24), animated: true });
+    }, 120);
+  };
+
   useEffect(() => {
     if (selected) {
       setSearch(selected);
@@ -33,7 +45,11 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
   }, [selected]);
 
   return (
-    <View className="mb-4" style={{ zIndex: open ? 10 : 1 }}>
+    <View
+      className="mb-4"
+      style={{ zIndex: open ? 10 : 1 }}
+      onLayout={(e) => { yOffset.current = e.nativeEvent.layout.y; }}
+    >
       <Text className="text-gray-400 text-xs mb-1.5 ml-1">{label}</Text>
       <TextInput
         className={`bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-sm ${
@@ -47,7 +63,7 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
           setOpen(true);
           if (selected) onSelect('');
         }}
-        onFocus={() => !disabled && setOpen(true)}
+        onFocus={handleFocus}
         editable={!disabled}
       />
       {open && !disabled && (

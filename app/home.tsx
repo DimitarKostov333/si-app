@@ -12,6 +12,13 @@ import * as Location from 'expo-location';
 import { useRouter } from 'expo-router';
 import { getStores, Store } from '../lib/stores';
 import { supabase } from '../lib/supabase';
+import {
+  TimeEntry,
+  getOpenEntry,
+  clockIn as clockInRequest,
+  clockOut as clockOutRequest,
+} from '../lib/time-entries';
+import { startAudit } from '../lib/audits';
 import AnimatedButton from '../components/AnimatedButton';
 
 export default function HomeScreen() {
@@ -22,7 +29,13 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(false);
   const [loadingStores, setLoadingStores] = useState(true);
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [checkedIn, setCheckedIn] = useState(false);
   const [checkedInStores, setCheckedInStores] = useState<Set<number>>(new Set());
+  const [openEntry, setOpenEntry] = useState<TimeEntry | null>(null);
+  const [clockBusy, setClockBusy] = useState(false);
+  const [startingAudit, setStartingAudit] = useState(false);
+  const [checkInId, setCheckInId] = useState<number | null>(null);
+  const [checkingOut, setCheckingOut] = useState(false);
   const router = useRouter();
   const lastCheckIn = useRef<number>(0);
   const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
@@ -34,6 +47,51 @@ export default function HomeScreen() {
       .finally(() => setLoadingStores(false));
   }, []);
 
+  useEffect(() => {
+    getOpenEntry().then(setOpenEntry).catch(() => {});
+  }, []);
+
+  const handleClockToggle = async () => {
+    if (!openEntry && !selected) {
+      Alert.alert('Select a store', 'Pick a store before clocking in.');
+      return;
+    }
+    setClockBusy(true);
+    try {
+      if (openEntry) {
+        await clockOutRequest(openEntry.id, openEntry.clocked_in_at);
+        setOpenEntry(null);
+      } else {
+        const entry = await clockInRequest(selected!.id);
+        setOpenEntry(entry);
+      }
+    } catch (e: any) {
+      Alert.alert('Error', e.message ?? 'Could not update clock state.');
+    } finally {
+      setClockBusy(false);
+    }
+  };
+
+  const handleLogout = () => {
+    Alert.alert('Sign out', 'Are you sure you want to sign out?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Sign out',
+        style: 'destructive',
+        onPress: async () => {
+          // Try a global sign-out first; fall back to a local-only sign-out so
+          // the user can sign out even when offline.
+          try {
+            const { error } = await supabase.auth.signOut();
+            if (error) throw error;
+          } catch {
+            await supabase.auth.signOut({ scope: 'local' });
+          }
+        },
+      },
+    ]);
+  };
+
   const filtered = stores.filter((s) =>
     s.store_name.toLowerCase().includes(search.toLowerCase()) ||
     s.trade_channel.toLowerCase().includes(search.toLowerCase())
@@ -43,6 +101,7 @@ export default function HomeScreen() {
     setSelected(store);
     setSearch(store.store_name);
     setDropdownOpen(false);
+    setCheckedIn(false);
     setLoading(true);
 
     try {
@@ -67,55 +126,61 @@ export default function HomeScreen() {
         return;
       }
 
-      const location = await Promise.race([
-        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Location request timed out. Please check your browser location settings.')), 30000)
-        ),
-      ]);
+      let location = await Location.getLastKnownPositionAsync({
+        maxAge: 60_000,
+        requiredAccuracy: 100,
+      });
+      if (!location) {
+        location = await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Location request timed out.')), 30000)
+          ),
+        ]);
+      }
       setCoords(location.coords);
 
       const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        const { data: existing } = await supabase
-          .from('check_ins')
-          .select('id')
-          .eq('user_id', user.id)
-          .eq('store_id', store.id)
-          .gte('checked_in_at', todayStart.toISOString())
-          .limit(1);
+      if (!user) {
+        Alert.alert('Error', 'Not authenticated.');
+        setLoading(false);
+        return;
+      }
 
-        if (existing && existing.length > 0) {
-          setCheckedInStores((prev) => new Set(prev).add(store.id));
-          Alert.alert('Already checked in', 'You have already checked in to this store today.');
-          setLoading(false);
-          return;
-        }
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const { data: existing } = await supabase
+        .from('check_ins')
+        .select('id')
+        .eq('user_id', user.id)
+        .eq('store_id', store.id)
+        .gte('checked_in_at', todayStart.toISOString())
+        .limit(1);
 
-        const { error: insertError } = await supabase.from('check_ins').insert({
+      if (existing && existing.length > 0) {
+        setCheckedInStores((prev) => new Set(prev).add(store.id));
+        Alert.alert('Already checked in', 'You have already checked in to this store today.');
+        setLoading(false);
+        return;
+      }
+
+      const { data: inserted, error: insertError } = await supabase
+        .from('check_ins')
+        .insert({
           user_id: user.id,
           store_id: store.id,
           latitude: location.coords.latitude,
           longitude: location.coords.longitude,
-        });
-        if (insertError) {
-          Alert.alert('Error', insertError.message);
-        } else {
-          lastCheckIn.current = now;
-          setCheckedInStores((prev) => new Set(prev).add(store.id));
-          router.push({
-            pathname: '/store',
-            params: {
-              storeId: String(store.id),
-              storeName: store.store_name,
-              tradeChannel: store.trade_channel,
-              latitude: String(location.coords.latitude),
-              longitude: String(location.coords.longitude),
-            },
-          });
-        }
+        })
+        .select('id')
+        .single();
+      if (insertError) {
+        Alert.alert('Error', insertError.message);
+      } else {
+        lastCheckIn.current = now;
+        setCheckedInStores((prev) => new Set(prev).add(store.id));
+        setCheckedIn(true);
+        setCheckInId(inserted?.id ?? null);
       }
     } catch (e: any) {
       Alert.alert('Error', e.message ?? 'Something went wrong');
@@ -124,12 +189,91 @@ export default function HomeScreen() {
     setLoading(false);
   };
 
+  const handleCheckOut = async () => {
+    if (!selected) return;
+    setCheckingOut(true);
+    try {
+      if (checkInId !== null) {
+        const { error } = await supabase.from('check_ins').delete().eq('id', checkInId);
+        if (error) {
+          Alert.alert('Error', error.message);
+          return;
+        }
+      }
+      setCheckedInStores((prev) => {
+        const next = new Set(prev);
+        next.delete(selected.id);
+        return next;
+      });
+      lastCheckIn.current = 0;
+      setCheckInId(null);
+      setCheckedIn(false);
+      setCoords(null);
+      setSelected(null);
+      setSearch('');
+      setDropdownOpen(false);
+    } finally {
+      setCheckingOut(false);
+    }
+  };
+
+  const handleStartAudit = async () => {
+    if (!selected || !coords) return;
+    setStartingAudit(true);
+    try {
+      const handle = await startAudit(selected.id);
+      router.push({
+        pathname: '/store',
+        params: {
+          storeId: String(selected.id),
+          storeName: selected.store_name,
+          tradeChannel: selected.trade_channel,
+          latitude: String(coords.latitude),
+          longitude: String(coords.longitude),
+          auditId: String(handle.id),
+          auditStartedAt: handle.started_at,
+        },
+      });
+    } catch (e: any) {
+      Alert.alert('Error', e.message ?? 'Could not start audit.');
+    } finally {
+      setStartingAudit(false);
+    }
+  };
+
   return (
     <View className="flex-1 bg-gray-900 px-8 pt-16">
+      <View className="flex-row items-center justify-between mb-6">
+        {selected ? (
+          <TouchableOpacity
+            className={`flex-row items-center rounded-full px-4 py-2 ${
+              openEntry ? 'bg-red-600/80' : 'bg-emerald-600'
+            } ${clockBusy ? 'opacity-60' : ''}`}
+            onPress={handleClockToggle}
+            disabled={clockBusy}
+          >
+            {clockBusy ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text className="text-white text-xs font-semibold">
+                {openEntry ? 'Clock Out' : 'Clock In'}
+              </Text>
+            )}
+          </TouchableOpacity>
+        ) : (
+          <View />
+        )}
+        <TouchableOpacity onPress={handleLogout}>
+          <Text className="text-blue-400 text-xs">Sign out</Text>
+        </TouchableOpacity>
+      </View>
+
       <Text className="text-gray-400 text-xs mb-1.5 ml-1">Select Store</Text>
 
       <TextInput
-        className="bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-white text-sm"
+        className={`bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-sm ${
+          checkedIn ? 'text-gray-500' : 'text-white'
+        }`}
         placeholder="Search stores..."
         placeholderTextColor="#6b7280"
         value={search}
@@ -139,12 +283,19 @@ export default function HomeScreen() {
           if (selected) {
             setSelected(null);
             setCoords(null);
+            setCheckedIn(false);
           }
         }}
-        onFocus={() => setDropdownOpen(true)}
+        onFocus={() => !checkedIn && setDropdownOpen(true)}
+        editable={!checkedIn}
       />
+      {checkedIn && (
+        <Text className="text-amber-400 text-xs mt-1.5 ml-1">
+          Checked in — tap "Check Out" below to switch stores.
+        </Text>
+      )}
 
-      {dropdownOpen && (
+      {dropdownOpen && !checkedIn && (
         <View className="bg-gray-800 border border-gray-700 rounded-lg mt-1 max-h-60">
           {loadingStores ? (
             <View className="p-4 items-center">
@@ -178,7 +329,7 @@ export default function HomeScreen() {
         </View>
       )}
 
-      {selected && coords && (
+      {selected && coords && checkedIn && (
         <View className="mt-6 bg-gray-800 rounded-lg p-4">
           <Text className="text-gray-400 text-xs mb-1">Store</Text>
           <Text className="text-white text-sm mb-3">{selected.store_name}</Text>
@@ -187,7 +338,35 @@ export default function HomeScreen() {
           <Text className="text-gray-400 text-xs mb-1">Latitude</Text>
           <Text className="text-white text-sm mb-3">{coords.latitude}</Text>
           <Text className="text-gray-400 text-xs mb-1">Longitude</Text>
-          <Text className="text-white text-sm">{coords.longitude}</Text>
+          <Text className="text-white text-sm mb-4">{coords.longitude}</Text>
+
+          <AnimatedButton
+            className={`h-12 rounded-lg items-center justify-center ${
+              startingAudit ? 'bg-blue-800/50' : 'bg-blue-600'
+            }`}
+            onPress={handleStartAudit}
+            disabled={startingAudit || checkingOut}
+          >
+            {startingAudit ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text className="text-white text-sm font-semibold">Start Audit</Text>
+            )}
+          </AnimatedButton>
+
+          <AnimatedButton
+            className={`h-12 rounded-lg items-center justify-center mt-3 ${
+              checkingOut ? 'bg-red-900/50' : 'bg-red-600/80'
+            }`}
+            onPress={handleCheckOut}
+            disabled={checkingOut || startingAudit}
+          >
+            {checkingOut ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text className="text-white text-sm font-semibold">Check Out</Text>
+            )}
+          </AnimatedButton>
         </View>
       )}
     </View>
