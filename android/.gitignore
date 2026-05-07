@@ -1,0 +1,26 @@
+# OSX
+#
+.DS_Store
+
+# Android/IntelliJ
+#
+build/
+.idea
+.gradle
+local.properties
+*.iml
+*.hprof
+.cxx/
+
+# Bundle artifacts
+*.jsbundle
+
+# Signing material (defense in depth — root .gitignore already covers these)
+*.keystore
+*.jks
+keystores/
+
+# Build outputs
+release/
+*.apk
+*.aab
