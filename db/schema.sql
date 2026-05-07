@@ -35,6 +35,16 @@ alter table public.audits
   add column if not exists ended_at timestamptz,
   add column if not exists duration_seconds integer;
 
+-- Allow users to UPDATE their own audits so endAudit() can set ended_at /
+-- duration_seconds. Without this, the original RLS only granted SELECT and
+-- INSERT, so updates silently affected 0 rows and ended_at stayed null.
+drop policy if exists "Users can update their own audits" on public.audits;
+create policy "Users can update their own audits"
+  on public.audits
+  for update to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
 -- 3. audit_id FK on every child table that belongs to an audit.
 --    Nullable because older rows captured before this change have no parent audit.
 --    on delete set null so deleting an audit row doesn't cascade-delete the data —
