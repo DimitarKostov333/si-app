@@ -36,6 +36,7 @@ export default function HomeScreen() {
   const [startingAudit, setStartingAudit] = useState(false);
   const [checkInId, setCheckInId] = useState<number | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [auditCompleted, setAuditCompleted] = useState(false);
   const router = useRouter();
   const lastCheckIn = useRef<number>(0);
   const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
@@ -50,6 +51,51 @@ export default function HomeScreen() {
   useEffect(() => {
     getOpenEntry().then(setOpenEntry).catch(() => {});
   }, []);
+
+  // Restore an active check-in (e.g. after returning from an audit via router.replace).
+  useEffect(() => {
+    if (loadingStores || stores.length === 0 || checkedIn) return;
+    let cancelled = false;
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+
+      const { data: checkIn } = await supabase
+        .from('check_ins')
+        .select('id, store_id, latitude, longitude, checked_in_at')
+        .eq('user_id', user.id)
+        .gte('checked_in_at', todayStart.toISOString())
+        .order('checked_in_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (cancelled || !checkIn) return;
+      const store = stores.find((s) => s.id === checkIn.store_id);
+      if (!store) return;
+
+      const { data: audit } = await supabase
+        .from('audits')
+        .select('id')
+        .eq('user_id', user.id)
+        .eq('store_id', checkIn.store_id)
+        .not('ended_at', 'is', null)
+        .gte('started_at', checkIn.checked_in_at)
+        .limit(1)
+        .maybeSingle();
+
+      if (cancelled) return;
+      setSelected(store);
+      setSearch(store.store_name);
+      setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
+      setCheckedIn(true);
+      setCheckInId(checkIn.id);
+      setCheckedInStores((prev) => new Set(prev).add(store.id));
+      setAuditCompleted(!!audit);
+    })();
+    return () => { cancelled = true; };
+  }, [loadingStores, stores, checkedIn]);
 
   const handleClockToggle = async () => {
     if (!openEntry && !selected) {
@@ -212,6 +258,7 @@ export default function HomeScreen() {
       setSelected(null);
       setSearch('');
       setDropdownOpen(false);
+      setAuditCompleted(false);
     } finally {
       setCheckingOut(false);
     }
@@ -340,19 +387,27 @@ export default function HomeScreen() {
           <Text className="text-gray-400 text-xs mb-1">Longitude</Text>
           <Text className="text-white text-sm mb-4">{coords.longitude}</Text>
 
-          <AnimatedButton
-            className={`h-12 rounded-lg items-center justify-center ${
-              startingAudit ? 'bg-blue-800/50' : 'bg-blue-600'
-            }`}
-            onPress={handleStartAudit}
-            disabled={startingAudit || checkingOut}
-          >
-            {startingAudit ? (
-              <ActivityIndicator color="#fff" size="small" />
-            ) : (
-              <Text className="text-white text-sm font-semibold">Start Audit</Text>
-            )}
-          </AnimatedButton>
+          {auditCompleted ? (
+            <View className="bg-emerald-600/20 border border-emerald-600/40 rounded-lg px-3 py-2 mb-3">
+              <Text className="text-emerald-300 text-xs">
+                Audit complete — tap "Check Out" to finish at this store.
+              </Text>
+            </View>
+          ) : (
+            <AnimatedButton
+              className={`h-12 rounded-lg items-center justify-center ${
+                startingAudit ? 'bg-blue-800/50' : 'bg-blue-600'
+              }`}
+              onPress={handleStartAudit}
+              disabled={startingAudit || checkingOut}
+            >
+              {startingAudit ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text className="text-white text-sm font-semibold">Start Audit</Text>
+              )}
+            </AnimatedButton>
+          )}
 
           <AnimatedButton
             className={`h-12 rounded-lg items-center justify-center mt-3 ${

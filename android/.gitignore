@@ -24,3 +24,6 @@ keystores/
 release/
 *.apk
 *.aab
+
+# Supabase CLI workspace (should live at repo root, not here)
+supabase/
