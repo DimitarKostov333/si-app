@@ -7,6 +7,7 @@ import { supabase } from '../lib/supabase';
 import { startQueueListener, flushQueue } from '../lib/offline-queue';
 import { initSentry, ErrorBoundary } from '../lib/sentry';
 import { cacheSession } from '../lib/offline-auth';
+import { reportAppVersion } from '../lib/version-report';
 import { hasCompletedOnboarding } from '../lib/onboarding';
 import UpdateGate from '../components/UpdateGate';
 import UploadIndicator from '../components/UploadIndicator';
@@ -41,6 +42,7 @@ export default function RootLayout() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (session) {
         cacheSession(session).catch(() => {});
+        reportAppVersion().catch(() => {});
         const signedInAt = new Date(session.user.last_sign_in_at ?? 0).getTime();
         const elapsed = Date.now() - signedInAt;
         if (elapsed >= SESSION_DURATION_MS) {
