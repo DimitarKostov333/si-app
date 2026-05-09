@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef, RefObject } from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView } from 'react-native';
+import { useEffect, useRef, useState, RefObject } from 'react';
+import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { T } from '../lib/tokens';
 
 type DropdownProps = {
   label: string;
@@ -16,9 +17,7 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
   const [search, setSearch] = useState('');
   const yOffset = useRef(0);
 
-  const filtered = items.filter((item) =>
-    item.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = items.filter((item) => item.toLowerCase().includes(search.toLowerCase()));
 
   const handleSelect = (item: string) => {
     onSelect(item);
@@ -30,33 +29,38 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
     if (disabled) return;
     setOpen(true);
     if (!scrollRef?.current) return;
-    // Delay to let the keyboard begin showing and the ScrollView resize.
     setTimeout(() => {
       scrollRef.current?.scrollTo({ y: Math.max(0, yOffset.current - 24), animated: true });
     }, 120);
   };
 
   useEffect(() => {
-    if (selected) {
-      setSearch(selected);
-    } else {
-      setSearch('');
-    }
+    setSearch(selected || '');
   }, [selected]);
 
   return (
     <View
-      className="mb-4"
-      style={{ zIndex: open ? 10 : 1 }}
-      onLayout={(e) => { yOffset.current = e.nativeEvent.layout.y; }}
+      style={{ marginBottom: 14, zIndex: open ? 10 : 1 }}
+      onLayout={(e) => {
+        yOffset.current = e.nativeEvent.layout.y;
+      }}
     >
-      <Text className="text-gray-400 text-xs mb-1.5 ml-1">{label}</Text>
+      <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8, paddingLeft: 4 }}>
+        {label}
+      </Text>
       <TextInput
-        className={`bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-sm ${
-          disabled ? 'text-gray-600' : 'text-white'
-        }`}
+        style={{
+          backgroundColor: T.card2,
+          borderRadius: 14,
+          borderWidth: 1,
+          borderColor: T.line,
+          paddingHorizontal: 14,
+          paddingVertical: 14,
+          color: disabled ? T.dimmer : T.ink,
+          fontSize: 15,
+        }}
         placeholder={placeholder}
-        placeholderTextColor="#6b7280"
+        placeholderTextColor={T.dimmer}
         value={search}
         onChangeText={(text) => {
           setSearch(text);
@@ -67,18 +71,33 @@ export default function Dropdown({ label, items, selected, onSelect, placeholder
         editable={!disabled}
       />
       {open && !disabled && (
-        <View className="bg-gray-800 border border-gray-700 rounded-lg mt-1" style={{ maxHeight: 250 }}>
+        <View
+          style={{
+            backgroundColor: T.card,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: T.line,
+            marginTop: 6,
+            maxHeight: 240,
+            overflow: 'hidden',
+          }}
+        >
           {filtered.length === 0 ? (
-            <Text className="text-gray-500 text-sm p-4 text-center">No results</Text>
+            <Text style={{ color: T.dim, fontSize: 13, padding: 14, textAlign: 'center' }}>No results</Text>
           ) : (
             <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
-              {filtered.map((item) => (
+              {filtered.map((item, i) => (
                 <TouchableOpacity
                   key={item}
-                  className="px-4 py-3 border-b border-gray-700"
                   onPress={() => handleSelect(item)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 12,
+                    borderBottomWidth: i === filtered.length - 1 ? 0 : 1,
+                    borderBottomColor: T.line,
+                  }}
                 >
-                  <Text className="text-white text-sm">{item}</Text>
+                  <Text style={{ color: T.ink, fontSize: 14 }}>{item}</Text>
                 </TouchableOpacity>
               ))}
             </ScrollView>

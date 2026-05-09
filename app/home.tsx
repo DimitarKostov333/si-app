@@ -7,9 +7,11 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  ScrollView,
 } from 'react-native';
 import * as Location from 'expo-location';
 import { useRouter, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getStores, Store } from '../lib/stores';
 import { supabase } from '../lib/supabase';
 import {
@@ -19,7 +21,18 @@ import {
   clockOut as clockOutRequest,
 } from '../lib/time-entries';
 import { startAudit } from '../lib/audits';
-import AnimatedButton from '../components/AnimatedButton';
+import { getAuditStep, setAuditStep, clearAuditStep } from '../lib/audit-progress';
+import { T, alpha } from '../lib/tokens';
+import BrandMark from '../components/rep/BrandMark';
+import GradientButton from '../components/rep/GradientButton';
+
+function initials(email: string): string {
+  if (!email) return '··';
+  const local = email.split('@')[0] ?? email;
+  const parts = local.split(/[._-]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return local.slice(0, 2).toUpperCase();
+}
 
 export default function HomeScreen() {
   const [stores, setStores] = useState<Store[]>([]);
@@ -37,9 +50,13 @@ export default function HomeScreen() {
   const [checkInId, setCheckInId] = useState<number | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
   const [auditCompleted, setAuditCompleted] = useState(false);
+  const [inProgressAudit, setInProgressAudit] = useState<{ id: number; started_at: string } | null>(null);
+  const [userEmail, setUserEmail] = useState<string>('');
+  const [initialRestoreDone, setInitialRestoreDone] = useState(false);
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const lastCheckIn = useRef<number>(0);
-  const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
+  const COOLDOWN_MS = 5 * 60 * 1000;
 
   useEffect(() => {
     getStores()
@@ -50,54 +67,69 @@ export default function HomeScreen() {
 
   useEffect(() => {
     getOpenEntry().then(setOpenEntry).catch(() => {});
+    supabase.auth.getUser().then(({ data }) => setUserEmail(data.user?.email ?? ''));
   }, []);
 
-  // Restore active check-in / audit-completed state every time home regains focus
-  // (e.g. after returning from /trade-evaluation via router.replace).
   useFocusEffect(
     useCallback(() => {
       if (loadingStores || stores.length === 0) return;
       let cancelled = false;
       (async () => {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user || cancelled) return;
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
+        try {
+          const { data: { user } } = await supabase.auth.getUser();
+          if (!user || cancelled) return;
+          const todayStart = new Date();
+          todayStart.setHours(0, 0, 0, 0);
 
-        const { data: checkIn } = await supabase
-          .from('check_ins')
-          .select('id, store_id, latitude, longitude, checked_in_at')
-          .eq('user_id', user.id)
-          .gte('checked_in_at', todayStart.toISOString())
-          .order('checked_in_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
+          const { data: checkIn } = await supabase
+            .from('check_ins')
+            .select('id, store_id, latitude, longitude, checked_in_at')
+            .eq('user_id', user.id)
+            .gte('checked_in_at', todayStart.toISOString())
+            .order('checked_in_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
 
-        if (cancelled || !checkIn) return;
-        const store = stores.find((s) => s.id === checkIn.store_id);
-        if (!store) return;
+          if (cancelled || !checkIn) return;
+          const store = stores.find((s) => s.id === checkIn.store_id);
+          if (!store) return;
 
-        const { data: audit } = await supabase
-          .from('audits')
-          .select('id')
-          .eq('user_id', user.id)
-          .eq('store_id', checkIn.store_id)
-          .not('ended_at', 'is', null)
-          .gte('started_at', checkIn.checked_in_at)
-          .limit(1)
-          .maybeSingle();
+          const { data: completedAudit } = await supabase
+            .from('audits')
+            .select('id')
+            .eq('user_id', user.id)
+            .eq('store_id', checkIn.store_id)
+            .not('ended_at', 'is', null)
+            .gte('started_at', checkIn.checked_in_at)
+            .limit(1)
+            .maybeSingle();
 
-        if (cancelled) return;
-        setSelected(store);
-        setSearch(store.store_name);
-        setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
-        setCheckedIn(true);
-        setCheckInId(checkIn.id);
-        setCheckedInStores((prev) => new Set(prev).add(store.id));
-        setAuditCompleted(!!audit);
+          const { data: openAudit } = await supabase
+            .from('audits')
+            .select('id, started_at')
+            .eq('user_id', user.id)
+            .eq('store_id', checkIn.store_id)
+            .is('ended_at', null)
+            .gte('started_at', checkIn.checked_in_at)
+            .order('started_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (cancelled) return;
+          setSelected(store);
+          setSearch(store.store_name);
+          setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
+          setCheckedIn(true);
+          setCheckInId(checkIn.id);
+          setCheckedInStores((prev) => new Set(prev).add(store.id));
+          setAuditCompleted(!!completedAudit);
+          setInProgressAudit(openAudit ? { id: openAudit.id, started_at: openAudit.started_at } : null);
+        } finally {
+          if (!cancelled) setInitialRestoreDone(true);
+        }
       })();
       return () => { cancelled = true; };
-    }, [loadingStores, stores])
+    }, [loadingStores, stores]),
   );
 
   const handleClockToggle = async () => {
@@ -128,8 +160,6 @@ export default function HomeScreen() {
         text: 'Sign out',
         style: 'destructive',
         onPress: async () => {
-          // Try a global sign-out first; fall back to a local-only sign-out so
-          // the user can sign out even when offline.
           try {
             const { error } = await supabase.auth.signOut();
             if (error) throw error;
@@ -143,7 +173,7 @@ export default function HomeScreen() {
 
   const filtered = stores.filter((s) =>
     s.store_name.toLowerCase().includes(search.toLowerCase()) ||
-    s.trade_channel.toLowerCase().includes(search.toLowerCase())
+    s.trade_channel.toLowerCase().includes(search.toLowerCase()),
   );
 
   const handleSelect = async (store: Store) => {
@@ -156,7 +186,7 @@ export default function HomeScreen() {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
-        Alert.alert('Permission denied', 'Location access is required to check in.');
+        Alert.alert('Permission denied', 'Location access is required to clock in.');
         setLoading(false);
         return;
       }
@@ -164,13 +194,13 @@ export default function HomeScreen() {
       const now = Date.now();
       if (now - lastCheckIn.current < COOLDOWN_MS) {
         const remaining = Math.ceil((COOLDOWN_MS - (now - lastCheckIn.current)) / 60000);
-        Alert.alert('Please wait', `You can check in again in ${remaining} minute${remaining === 1 ? '' : 's'}.`);
+        Alert.alert('Please wait', `You can clock in again in ${remaining} minute${remaining === 1 ? '' : 's'}.`);
         setLoading(false);
         return;
       }
 
       if (checkedInStores.has(store.id)) {
-        Alert.alert('Already checked in', 'You have already checked in to this store today.');
+        Alert.alert('Already clocked in', 'You have already clocked in to this store today.');
         setLoading(false);
         return;
       }
@@ -183,7 +213,7 @@ export default function HomeScreen() {
         location = await Promise.race([
           Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Location request timed out.')), 30000)
+            setTimeout(() => reject(new Error('Location request timed out.')), 30000),
           ),
         ]);
       }
@@ -208,7 +238,7 @@ export default function HomeScreen() {
 
       if (existing && existing.length > 0) {
         setCheckedInStores((prev) => new Set(prev).add(store.id));
-        Alert.alert('Already checked in', 'You have already checked in to this store today.');
+        Alert.alert('Already clocked in', 'You have already clocked in to this store today.');
         setLoading(false);
         return;
       }
@@ -262,6 +292,8 @@ export default function HomeScreen() {
       setSearch('');
       setDropdownOpen(false);
       setAuditCompleted(false);
+      setInProgressAudit(null);
+      await clearAuditStep().catch(() => {});
     } finally {
       setCheckingOut(false);
     }
@@ -271,17 +303,39 @@ export default function HomeScreen() {
     if (!selected || !coords) return;
     setStartingAudit(true);
     try {
-      const handle = await startAudit(selected.id, coords);
+      let auditIdNum: number;
+      let auditStartedAt: string;
+      let route: '/store' | '/orders' | '/competitor-activity' | '/in-store-activity' | '/trade-evaluation' = '/store';
+      if (inProgressAudit) {
+        auditIdNum = inProgressAudit.id;
+        auditStartedAt = inProgressAudit.started_at;
+        const savedStep = await getAuditStep(auditIdNum).catch(() => null);
+        if (
+          savedStep === '/store' ||
+          savedStep === '/orders' ||
+          savedStep === '/competitor-activity' ||
+          savedStep === '/in-store-activity' ||
+          savedStep === '/trade-evaluation'
+        ) {
+          route = savedStep;
+        }
+      } else {
+        const handle = await startAudit(selected.id, coords);
+        auditIdNum = handle.id;
+        auditStartedAt = handle.started_at;
+        setInProgressAudit({ id: handle.id, started_at: handle.started_at });
+        await setAuditStep(handle.id, '/store').catch(() => {});
+      }
       router.push({
-        pathname: '/store',
+        pathname: route,
         params: {
           storeId: String(selected.id),
           storeName: selected.store_name,
           tradeChannel: selected.trade_channel,
           latitude: String(coords.latitude),
           longitude: String(coords.longitude),
-          auditId: String(handle.id),
-          auditStartedAt: handle.started_at,
+          auditId: String(auditIdNum),
+          auditStartedAt,
         },
       });
     } catch (e: any) {
@@ -291,140 +345,359 @@ export default function HomeScreen() {
     }
   };
 
+  const today = new Date().toLocaleDateString('en-ZA', { weekday: 'long', month: 'short', day: 'numeric' });
+  const greetingName = userEmail ? userEmail.split('@')[0].split(/[._]/)[0] : 'there';
+  const storeBadge = selected ? selected.store_name.slice(0, 2).toUpperCase() : '··';
+  const hour = new Date().getHours();
+  const greetingPrefix = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+
+  if (loadingStores || !initialRestoreDone) {
+    return (
+      <View style={{ flex: 1, backgroundColor: T.bg, alignItems: 'center', justifyContent: 'center', gap: 18 }}>
+        <BrandMark size={64} />
+        <ActivityIndicator color={T.orange} size="small" />
+        <Text style={{ color: T.dim, fontSize: 13, letterSpacing: 0.4 }}>
+          {loadingStores ? 'Loading stores…' : 'Restoring your session…'}
+        </Text>
+      </View>
+    );
+  }
+
+  const showStickyActions = !!(selected && coords && checkedIn);
+
   return (
-    <View className="flex-1 bg-gray-900 px-8 pt-16">
-      <View className="flex-row items-center justify-between mb-6">
-        {selected ? (
+    <View style={{ flex: 1, backgroundColor: T.bg }}>
+      <ScrollView
+        contentContainerStyle={{ paddingTop: 56, paddingHorizontal: 24, paddingBottom: showStickyActions ? 32 : 32 + insets.bottom }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Greeting */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 22 }}>
+          <BrandMark size={36} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 11.5, color: T.dim, letterSpacing: 0.3 }}>{today}</Text>
+            <Text style={{ fontSize: 20, fontWeight: '700', color: T.ink, letterSpacing: -0.4, marginTop: 1 }}>
+              {greetingPrefix}, <Text style={{ textTransform: 'capitalize' }}>{greetingName}</Text>
+            </Text>
+          </View>
           <TouchableOpacity
-            className={`flex-row items-center rounded-full px-4 py-2 ${
-              openEntry ? 'bg-red-600/80' : 'bg-emerald-600'
-            } ${clockBusy ? 'opacity-60' : ''}`}
+            onPress={handleLogout}
+            hitSlop={12}
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 19,
+              backgroundColor: T.cyan,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: T.bg, fontWeight: '700', fontSize: 12 }}>{initials(userEmail)}</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Clock chip (shift tracker) */}
+        {selected && (
+          <TouchableOpacity
             onPress={handleClockToggle}
             disabled={clockBusy}
+            style={{
+              alignSelf: 'flex-start',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              backgroundColor: openEntry ? alpha(T.red, 0.18) : alpha(T.lime, 0.18),
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: 999,
+              marginBottom: 18,
+              opacity: clockBusy ? 0.6 : 1,
+            }}
           >
             {clockBusy ? (
-              <ActivityIndicator color="#fff" size="small" />
+              <ActivityIndicator color={openEntry ? T.red : T.lime} size="small" />
             ) : (
-              <Text className="text-white text-xs font-semibold">
-                {openEntry ? 'Clock Out' : 'Clock In'}
-              </Text>
+              <>
+                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: openEntry ? T.red : T.lime }} />
+                <Text style={{ color: openEntry ? T.red : T.lime, fontSize: 11, fontWeight: '700' }}>
+                  {openEntry ? 'CLOCK OUT (shift)' : 'CLOCK IN (shift)'}
+                </Text>
+              </>
             )}
           </TouchableOpacity>
-        ) : (
-          <View />
         )}
-        <TouchableOpacity onPress={handleLogout}>
-          <Text className="text-blue-400 text-xs">Sign out</Text>
-        </TouchableOpacity>
-      </View>
 
-      <Text className="text-gray-400 text-xs mb-1.5 ml-1">Select Store</Text>
-
-      <TextInput
-        className={`bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-sm ${
-          checkedIn ? 'text-gray-500' : 'text-white'
-        }`}
-        placeholder="Search stores..."
-        placeholderTextColor="#6b7280"
-        value={search}
-        onChangeText={(text) => {
-          setSearch(text);
-          setDropdownOpen(true);
-          if (selected) {
-            setSelected(null);
-            setCoords(null);
-            setCheckedIn(false);
-          }
-        }}
-        onFocus={() => !checkedIn && setDropdownOpen(true)}
-        editable={!checkedIn}
-      />
-      {checkedIn && (
-        <Text className="text-amber-400 text-xs mt-1.5 ml-1">
-          Checked in — tap "Check Out" below to switch stores.
+        {/* Picker / hero */}
+        <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8, paddingLeft: 4 }}>
+          {checkedIn ? 'Active store' : 'Pick a store'}
         </Text>
-      )}
 
-      {dropdownOpen && !checkedIn && (
-        <View className="bg-gray-800 border border-gray-700 rounded-lg mt-1 max-h-60">
-          {loadingStores ? (
-            <View className="p-4 items-center">
-              <ActivityIndicator color="#fff" size="small" />
-            </View>
-          ) : filtered.length === 0 ? (
-            <Text className="text-gray-500 text-sm p-4 text-center">No stores found</Text>
-          ) : (
-            <FlatList
-              data={filtered}
-              keyExtractor={(item) => item.id.toString()}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => (
-                <TouchableOpacity
-                  className="px-4 py-3 border-b border-gray-700"
-                  onPress={() => handleSelect(item)}
+        {checkedIn && selected ? (
+          <View
+            style={{
+              backgroundColor: T.card,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: alpha(T.orange, 0.4),
+            }}
+          >
+            <View style={{ padding: 18, gap: 14 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <View
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    backgroundColor: T.orange,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
                 >
-                  <Text className="text-white text-sm">{item.store_name}</Text>
-                  <Text className="text-gray-500 text-xs">{item.trade_channel}</Text>
+                  <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700' }}>{storeBadge}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: '700', color: T.ink, letterSpacing: -0.2 }}>
+                    {selected.store_name}
+                  </Text>
+                  <Text numberOfLines={1} style={{ fontSize: 12, color: T.dim, marginTop: 2 }}>
+                    {selected.trade_channel}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    backgroundColor: alpha(T.lime, 0.18),
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    gap: 4,
+                  }}
+                >
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: T.lime }} />
+                  <Text style={{ color: T.lime, fontSize: 10.5, fontWeight: '700' }}>CLOCKED IN</Text>
+                </View>
+              </View>
+
+              {/* Audit status row */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  paddingTop: 12,
+                  borderTopWidth: 1,
+                  borderTopColor: T.line,
+                }}
+              >
+                <View
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: 4,
+                    backgroundColor: auditCompleted ? T.lime : inProgressAudit ? T.gold : T.dimmer,
+                  }}
+                />
+                <Text style={{ color: T.dim, fontSize: 12, flex: 1 }}>
+                  {auditCompleted
+                    ? 'Audit complete · clock out to finish here.'
+                    : inProgressAudit
+                      ? 'Audit in progress — tap Resume to continue.'
+                      : 'Audit not yet started.'}
+                </Text>
+              </View>
+            </View>
+          </View>
+        ) : (
+          <>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                paddingHorizontal: 14,
+                paddingVertical: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+              }}
+            >
+              <Text style={{ color: T.dimmer, fontSize: 16 }}>⌖</Text>
+              <TextInput
+                style={{ flex: 1, color: T.ink, fontSize: 15, padding: 0 }}
+                placeholder="Search by store name or channel…"
+                placeholderTextColor={T.dimmer}
+                value={search}
+                onChangeText={(text) => {
+                  setSearch(text);
+                  setDropdownOpen(true);
+                  if (selected) {
+                    setSelected(null);
+                    setCoords(null);
+                    setCheckedIn(false);
+                  }
+                }}
+                onFocus={() => setDropdownOpen(true)}
+              />
+              {search.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setSearch('');
+                    setDropdownOpen(true);
+                  }}
+                  hitSlop={8}
+                >
+                  <Text style={{ color: T.dimmer, fontSize: 15 }}>×</Text>
                 </TouchableOpacity>
               )}
+            </View>
+            {!dropdownOpen && (
+              <Text style={{ color: T.dim, fontSize: 12, marginTop: 10, paddingLeft: 4, lineHeight: 18 }}>
+                Pick a store to clock in.
+              </Text>
+            )}
+          </>
+        )}
+
+        {dropdownOpen && !checkedIn && (
+          <View style={{ backgroundColor: T.card, borderRadius: 14, borderWidth: 1, borderColor: T.line, marginTop: 8, maxHeight: 320, overflow: 'hidden' }}>
+            {filtered.length === 0 ? (
+              <Text style={{ color: T.dim, fontSize: 13, padding: 16, textAlign: 'center' }}>No stores found</Text>
+            ) : (
+              <FlatList
+                data={filtered}
+                keyExtractor={(item) => item.id.toString()}
+                keyboardShouldPersistTaps="handled"
+                renderItem={({ item, index }) => (
+                  <TouchableOpacity
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 12,
+                      borderBottomWidth: index === filtered.length - 1 ? 0 : 1,
+                      borderBottomColor: T.line,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                    }}
+                    onPress={() => handleSelect(item)}
+                  >
+                    <View
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 10,
+                        backgroundColor: T.card2,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ color: T.dim, fontSize: 11, fontWeight: '700' }}>
+                        {item.store_name.slice(0, 2).toUpperCase()}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text numberOfLines={1} style={{ color: T.ink, fontSize: 14, fontWeight: '500' }}>
+                        {item.store_name}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: T.dim, fontSize: 11.5, marginTop: 2 }}>
+                        {item.trade_channel}
+                      </Text>
+                    </View>
+                    <Text style={{ color: T.dimmer, fontSize: 16 }}>›</Text>
+                  </TouchableOpacity>
+                )}
+              />
+            )}
+          </View>
+        )}
+
+        {loading && (
+          <View
+            style={{
+              marginTop: 16,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              backgroundColor: alpha(T.cyan, 0.1),
+              borderColor: alpha(T.cyan, 0.3),
+              borderWidth: 1,
+              borderRadius: 12,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+            }}
+          >
+            <ActivityIndicator color={T.cyan} size="small" />
+            <Text style={{ color: T.cyan, fontSize: 12, flex: 1 }}>Capturing your location…</Text>
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Sticky bottom actions when checked in */}
+      {showStickyActions && (
+        <View
+          style={{
+            paddingHorizontal: 24,
+            paddingTop: 12,
+            paddingBottom: 16 + insets.bottom,
+            backgroundColor: T.bg,
+            borderTopWidth: 1,
+            borderTopColor: T.line,
+            gap: 10,
+          }}
+        >
+          {!auditCompleted && (
+            <GradientButton
+              label={
+                startingAudit
+                  ? inProgressAudit
+                    ? 'Resuming…'
+                    : 'Starting…'
+                  : inProgressAudit
+                    ? 'Resume audit →'
+                    : 'Start audit →'
+              }
+              loading={startingAudit}
+              disabled={startingAudit || checkingOut}
+              tone={inProgressAudit ? '#16A34A' : T.orange}
+              onPress={() => handleStartAudit()}
             />
           )}
-        </View>
-      )}
-
-      {loading && (
-        <View className="mt-6 items-center">
-          <ActivityIndicator color="#fff" size="small" />
-          <Text className="text-gray-400 text-xs mt-2">Capturing location...</Text>
-        </View>
-      )}
-
-      {selected && coords && checkedIn && (
-        <View className="mt-6 bg-gray-800 rounded-lg p-4">
-          <Text className="text-gray-400 text-xs mb-1">Store</Text>
-          <Text className="text-white text-sm mb-3">{selected.store_name}</Text>
-          <Text className="text-gray-400 text-xs mb-1">Trade Channel</Text>
-          <Text className="text-white text-sm mb-3">{selected.trade_channel}</Text>
-          <Text className="text-gray-400 text-xs mb-1">Latitude</Text>
-          <Text className="text-white text-sm mb-3">{coords.latitude}</Text>
-          <Text className="text-gray-400 text-xs mb-1">Longitude</Text>
-          <Text className="text-white text-sm mb-4">{coords.longitude}</Text>
-
-          {auditCompleted ? (
-            <View className="bg-emerald-600/20 border border-emerald-600/40 rounded-lg px-3 py-2 mb-3">
-              <Text className="text-emerald-300 text-xs">
-                Audit complete — tap "Check Out" to finish at this store.
-              </Text>
-            </View>
-          ) : (
-            <AnimatedButton
-              className={`h-12 rounded-lg items-center justify-center ${
-                startingAudit ? 'bg-blue-800/50' : 'bg-blue-600'
-              }`}
-              onPress={handleStartAudit}
-              disabled={startingAudit || checkingOut}
-            >
-              {startingAudit ? (
-                <ActivityIndicator color="#fff" size="small" />
-              ) : (
-                <Text className="text-white text-sm font-semibold">Start Audit</Text>
-              )}
-            </AnimatedButton>
-          )}
-
-          <AnimatedButton
-            className={`h-12 rounded-lg items-center justify-center mt-3 ${
-              checkingOut ? 'bg-red-900/50' : 'bg-red-600/80'
-            }`}
+          <TouchableOpacity
             onPress={handleCheckOut}
             disabled={checkingOut || startingAudit}
+            activeOpacity={0.85}
+            style={{
+              paddingVertical: 12,
+              paddingHorizontal: 16,
+              borderRadius: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexDirection: 'row',
+              gap: 8,
+              backgroundColor: alpha(T.red, 0.18),
+              borderWidth: 1,
+              borderColor: alpha(T.red, 0.35),
+              opacity: checkingOut || startingAudit ? 0.5 : 1,
+            }}
           >
             {checkingOut ? (
-              <ActivityIndicator color="#fff" size="small" />
+              <ActivityIndicator color={T.red} size="small" />
             ) : (
-              <Text className="text-white text-sm font-semibold">Check Out</Text>
+              <Text style={{ color: T.red, fontWeight: '700', fontSize: 14 }}>Clock out</Text>
             )}
-          </AnimatedButton>
+          </TouchableOpacity>
+          <Text
+            style={{
+              color: T.dim,
+              fontSize: 11,
+              lineHeight: 15,
+              textAlign: 'center',
+              paddingHorizontal: 8,
+            }}
+          >
+            Wrong store? Clock out and choose another.
+          </Text>
         </View>
       )}
     </View>

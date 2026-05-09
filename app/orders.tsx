@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,8 +7,11 @@ import {
   ActivityIndicator,
   Alert,
   ScrollView,
+  Animated,
+  Easing,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getProducts, Product } from '../lib/products';
 import {
   uniqueBrands,
@@ -20,11 +23,58 @@ import {
 } from '../lib/product-cascade';
 import { supabase } from '../lib/supabase';
 import { enqueue, flushQueue } from '../lib/offline-queue';
+import { setAuditStep } from '../lib/audit-progress';
 import Dropdown from '../components/Dropdown';
-import AnimatedButton from '../components/AnimatedButton';
+import { T, alpha } from '../lib/tokens';
+import GradientButton from '../components/rep/GradientButton';
+import SecondaryButton from '../components/rep/SecondaryButton';
+import FieldLabel from '../components/rep/FieldLabel';
+
+function formatElapsed(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function Segmented<V extends string>({
+  value,
+  onChange,
+  options,
+  activeTone = T.orange,
+}: {
+  value: V;
+  onChange: (v: V) => void;
+  options: { value: V; label: string }[];
+  activeTone?: string;
+}) {
+  return (
+    <View style={{ flexDirection: 'row', backgroundColor: T.card2, borderRadius: 14, borderWidth: 1, borderColor: T.line, padding: 4, gap: 4 }}>
+      {options.map((opt) => {
+        const on = value === opt.value;
+        return (
+          <TouchableOpacity
+            key={opt.value}
+            activeOpacity={0.85}
+            onPress={() => onChange(opt.value)}
+            style={{
+              flex: 1,
+              paddingVertical: 10,
+              borderRadius: 10,
+              alignItems: 'center',
+              backgroundColor: on ? activeTone : 'transparent',
+            }}
+          >
+            <Text style={{ color: on ? '#fff' : T.dim, fontSize: 13, fontWeight: '600' }}>{opt.label}</Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
 
 export default function OrdersScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { storeId, storeName, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
@@ -42,7 +92,33 @@ export default function OrdersScreen() {
   const [selectedPackSize, setSelectedPackSize] = useState('');
   const [quantity, setQuantity] = useState('');
   const [unit, setUnit] = useState<'shrinks' | 'cases'>('shrinks');
+  const [elapsed, setElapsed] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
+
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 900, easing: Easing.out(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 900, easing: Easing.in(Easing.ease), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+
+  useEffect(() => {
+    if (!auditStartedAt) return;
+    const start = new Date(auditStartedAt).getTime();
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [auditStartedAt]);
+
+  useEffect(() => {
+    if (auditId) setAuditStep(Number(auditId), '/orders').catch(() => {});
+  }, [auditId]);
 
   useEffect(() => {
     getProducts()
@@ -52,21 +128,12 @@ export default function OrdersScreen() {
   }, []);
 
   const brands = useMemo(() => uniqueBrands(products), [products]);
-  const types = useMemo(
-    () => typesForBrand(products, selectedBrand),
-    [products, selectedBrand]
-  );
-  const articles = useMemo(
-    () => articlesFor(products, selectedBrand, selectedType),
-    [products, selectedBrand, selectedType]
-  );
-  const measures = useMemo(
-    () => measuresFor(products, selectedBrand, selectedType, selectedArticle),
-    [products, selectedBrand, selectedType, selectedArticle]
-  );
+  const types = useMemo(() => typesForBrand(products, selectedBrand), [products, selectedBrand]);
+  const articles = useMemo(() => articlesFor(products, selectedBrand, selectedType), [products, selectedBrand, selectedType]);
+  const measures = useMemo(() => measuresFor(products, selectedBrand, selectedType, selectedArticle), [products, selectedBrand, selectedType, selectedArticle]);
   const packSizes = useMemo(
     () => packSizesFor(products, selectedBrand, selectedType, selectedArticle, selectedMeasure),
-    [products, selectedBrand, selectedType, selectedArticle, selectedMeasure]
+    [products, selectedBrand, selectedType, selectedArticle, selectedMeasure],
   );
 
   const handleBrandSelect = (brand: string) => {
@@ -76,20 +143,17 @@ export default function OrdersScreen() {
     setSelectedMeasure('');
     setSelectedPackSize('');
   };
-
   const handleTypeSelect = (type: string) => {
     setSelectedType(type);
     setSelectedArticle('');
     setSelectedMeasure('');
     setSelectedPackSize('');
   };
-
   const handleArticleSelect = (article: string) => {
     setSelectedArticle(article);
     setSelectedMeasure('');
     setSelectedPackSize('');
   };
-
   const handleMeasureSelect = (measure: string) => {
     setSelectedMeasure(measure);
     setSelectedPackSize('');
@@ -114,7 +178,7 @@ export default function OrdersScreen() {
       selectedType,
       selectedArticle,
       selectedMeasure,
-      selectedPackSize
+      selectedPackSize,
     );
 
     if (!selectedProduct) {
@@ -124,7 +188,11 @@ export default function OrdersScreen() {
 
     setSubmitting(true);
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return false; }
+    if (!user) {
+      Alert.alert('Error', 'Not authenticated.');
+      setSubmitting(false);
+      return false;
+    }
 
     const record = {
       user_id: user.id,
@@ -161,117 +229,150 @@ export default function OrdersScreen() {
 
   if (loadingProducts) {
     return (
-      <View className="flex-1 bg-gray-900 items-center justify-center">
-        <ActivityIndicator color="#fff" size="large" />
+      <View style={{ flex: 1, backgroundColor: T.bg, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator color={T.orange} size="large" />
       </View>
     );
   }
 
+  const storeBadge = String(storeName ?? '??').slice(0, 2).toUpperCase();
+
   return (
-    <ScrollView ref={scrollRef} className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
-      <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace('/home')}>
-        <Text className="text-blue-400 text-sm mb-6">{'< Back'}</Text>
-      </TouchableOpacity>
-
-      <Text className="text-white text-2xl font-bold mb-1">Orders</Text>
-      <Text className="text-gray-500 text-xs mb-6">{storeName}</Text>
-
-      <Dropdown
-        label="Brand"
-        items={brands}
-        selected={selectedBrand}
-        onSelect={handleBrandSelect}
-        placeholder="Search brand..."
-        scrollRef={scrollRef}
-      />
-
-      <Dropdown
-        label="Type"
-        items={types}
-        selected={selectedType}
-        onSelect={handleTypeSelect}
-        placeholder="Select type..."
-        disabled={!selectedBrand}
-        scrollRef={scrollRef}
-      />
-
-      <Dropdown
-        label="Article Description"
-        items={articles}
-        selected={selectedArticle}
-        onSelect={handleArticleSelect}
-        placeholder="Select article..."
-        disabled={!selectedType}
-        scrollRef={scrollRef}
-      />
-
-      <Dropdown
-        label="Measure"
-        items={measures}
-        selected={selectedMeasure}
-        onSelect={handleMeasureSelect}
-        placeholder="Select measure..."
-        disabled={!selectedArticle}
-        scrollRef={scrollRef}
-      />
-
-      <Dropdown
-        label="Pack Size"
-        items={packSizes}
-        selected={selectedPackSize}
-        onSelect={setSelectedPackSize}
-        placeholder="Select pack size..."
-        disabled={!selectedMeasure}
-        scrollRef={scrollRef}
-      />
-
-      <View className="mb-4">
-        <Text className="text-gray-400 text-xs mb-1.5 ml-1">Quantity</Text>
-        <TextInput
-          className={`bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-sm ${
-            !selectedPackSize ? 'text-gray-600' : 'text-white'
-          }`}
-          placeholder="Enter quantity..."
-          placeholderTextColor="#6b7280"
-          value={quantity}
-          onChangeText={setQuantity}
-          keyboardType="numeric"
-          editable={!!selectedPackSize}
-        />
-      </View>
-
-      <View className="mb-4">
-        <Text className="text-gray-400 text-xs mb-1.5 ml-1">Unit</Text>
-        <View className="flex-row bg-gray-800 border border-gray-700 rounded-lg overflow-hidden">
+    <View style={{ flex: 1, backgroundColor: T.bg }}>
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={{ paddingTop: 56, paddingHorizontal: 24, paddingBottom: 16 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Header */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
           <TouchableOpacity
-            className={`flex-1 h-12 items-center justify-center ${
-              unit === 'shrinks' ? 'bg-blue-600' : ''
-            }`}
-            onPress={() => setUnit('shrinks')}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/home'))}
+            hitSlop={12}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
           >
-            <Text className={`text-sm font-semibold ${unit === 'shrinks' ? 'text-white' : 'text-gray-500'}`}>
-              Shrinks
-            </Text>
+            <Text style={{ color: T.dim, fontSize: 16 }}>‹</Text>
+            <Text style={{ color: T.dim, fontSize: 12 }}>Back</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            className={`flex-1 h-12 items-center justify-center ${
-              unit === 'cases' ? 'bg-blue-600' : ''
-            }`}
-            onPress={() => setUnit('cases')}
-          >
-            <Text className={`text-sm font-semibold ${unit === 'cases' ? 'text-white' : 'text-gray-500'}`}>
-              Cases
-            </Text>
-          </TouchableOpacity>
+          <View style={{ flex: 1 }} />
+          {auditStartedAt && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: alpha(T.orange, 0.18), paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, gap: 6 }}>
+              <Animated.View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: T.orange,
+                  opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }),
+                }}
+              />
+              <Text style={{ color: T.orange, fontSize: 11, fontWeight: '600' }}>{formatElapsed(elapsed)} elapsed</Text>
+            </View>
+          )}
         </View>
-      </View>
 
-      <View className="flex-row gap-3 mt-6 mb-4">
-        <AnimatedButton
-          className={`flex-1 h-12 rounded-lg items-center justify-center ${
-            submitting ? 'bg-green-800/50' : 'bg-green-600'
-          }`}
-          disabled={submitting}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+          <View style={{ width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: T.magenta }}>
+            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{storeBadge}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 18, fontWeight: '700', color: T.ink, letterSpacing: -0.2 }}>{storeName}</Text>
+            <Text style={{ fontSize: 11.5, color: T.dim, marginTop: 2 }}>Orders capture</Text>
+          </View>
+        </View>
+
+        {/* Cascade */}
+        <Dropdown
+          label="Brand"
+          items={brands}
+          selected={selectedBrand}
+          onSelect={handleBrandSelect}
+          placeholder="Search brand…"
+          scrollRef={scrollRef}
+        />
+
+        <Dropdown
+          label="Type"
+          items={types}
+          selected={selectedType}
+          onSelect={handleTypeSelect}
+          placeholder="Select type…"
+          disabled={!selectedBrand}
+          scrollRef={scrollRef}
+        />
+
+        <Dropdown
+          label="Article description"
+          items={articles}
+          selected={selectedArticle}
+          onSelect={handleArticleSelect}
+          placeholder="Select article…"
+          disabled={!selectedType}
+          scrollRef={scrollRef}
+        />
+
+        <Dropdown
+          label="Measure"
+          items={measures}
+          selected={selectedMeasure}
+          onSelect={handleMeasureSelect}
+          placeholder="Select measure…"
+          disabled={!selectedArticle}
+          scrollRef={scrollRef}
+        />
+
+        <Dropdown
+          label="Pack size"
+          items={packSizes}
+          selected={selectedPackSize}
+          onSelect={setSelectedPackSize}
+          placeholder="Select pack size…"
+          disabled={!selectedMeasure}
+          scrollRef={scrollRef}
+        />
+
+        {/* Quantity */}
+        <View style={{ marginBottom: 14 }}>
+          <FieldLabel>Quantity</FieldLabel>
+          <TextInput
+            value={quantity}
+            onChangeText={setQuantity}
+            placeholder="Enter quantity…"
+            placeholderTextColor={T.dimmer}
+            keyboardType="numeric"
+            editable={!!selectedPackSize}
+            style={{
+              backgroundColor: T.card2,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: T.line,
+              paddingHorizontal: 14,
+              paddingVertical: 14,
+              color: selectedPackSize ? T.ink : T.dimmer,
+              fontSize: 15,
+            }}
+          />
+        </View>
+
+        {/* Unit */}
+        <View style={{ marginBottom: 14 }}>
+          <FieldLabel>Unit</FieldLabel>
+          <Segmented
+            value={unit}
+            onChange={(v) => setUnit(v)}
+            options={[
+              { value: 'shrinks', label: 'Shrinks' },
+              { value: 'cases', label: 'Cases' },
+            ]}
+            activeTone={T.orange}
+          />
+        </View>
+      </ScrollView>
+
+      {/* Sticky bottom actions */}
+      <View style={{ flexDirection: 'row', gap: 10, paddingHorizontal: 24, paddingTop: 8, paddingBottom: 16 + insets.bottom, backgroundColor: T.bg, borderTopWidth: 1, borderTopColor: T.line }}>
+        <SecondaryButton
+          label={submitting ? 'Saving…' : 'Save'}
           onPress={async () => {
             if (!isFormComplete) {
               Alert.alert('Missing fields', 'Please fill in all order fields.');
@@ -280,26 +381,22 @@ export default function OrdersScreen() {
             const saved = await submitOrder();
             if (saved) Alert.alert('Saved', 'Order captured successfully.');
           }}
-        >
-          {submitting ? (
-            <ActivityIndicator color="#fff" size="small" />
-          ) : (
-            <Text className="text-white text-sm font-semibold">Save</Text>
-          )}
-        </AnimatedButton>
-
-        <AnimatedButton
-          className="flex-1 h-12 bg-red-400/80 rounded-lg items-center justify-center"
+          disabled={submitting}
+          style={{ flex: 0, minWidth: 110 }}
+        />
+        <GradientButton
+          label="Next: competitor →"
+          loading={submitting}
+          disabled={submitting}
           onPress={async () => {
             if (isFormComplete) {
               await submitOrder();
             }
             router.push({ pathname: '/competitor-activity', params: { storeId, storeName, auditId, auditStartedAt } });
           }}
-        >
-          <Text className="text-white text-sm font-semibold">Go to Competitor Activity</Text>
-        </AnimatedButton>
+          style={{ flex: 1 }}
+        />
       </View>
-    </ScrollView>
+    </View>
   );
 }

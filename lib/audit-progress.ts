@@ -1,0 +1,43 @@
+import * as FileSystem from 'expo-file-system/legacy';
+
+const FILE_PATH = FileSystem.documentDirectory ? FileSystem.documentDirectory + 'audit_progress.json' : null;
+
+type Progress = { auditId: number; step: string; updatedAt: string };
+
+async function read(): Promise<Progress | null> {
+  if (!FILE_PATH) return null;
+  try {
+    const info = await FileSystem.getInfoAsync(FILE_PATH);
+    if (!info.exists) return null;
+    const raw = await FileSystem.readAsStringAsync(FILE_PATH);
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function write(p: Progress | null): Promise<void> {
+  if (!FILE_PATH) return;
+  try {
+    if (!p) {
+      const info = await FileSystem.getInfoAsync(FILE_PATH);
+      if (info.exists) await FileSystem.deleteAsync(FILE_PATH, { idempotent: true });
+      return;
+    }
+    await FileSystem.writeAsStringAsync(FILE_PATH, JSON.stringify(p));
+  } catch {}
+}
+
+export async function setAuditStep(auditId: number, step: string): Promise<void> {
+  await write({ auditId, step, updatedAt: new Date().toISOString() });
+}
+
+export async function getAuditStep(auditId: number): Promise<string | null> {
+  const p = await read();
+  if (!p || p.auditId !== auditId) return null;
+  return p.step;
+}
+
+export async function clearAuditStep(): Promise<void> {
+  await write(null);
+}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -8,16 +8,109 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
 import { uploadPhoto, buildFolderName } from '../lib/photos';
 import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
-import AnimatedButton from '../components/AnimatedButton';
+import { setAuditStep } from '../lib/audit-progress';
+import { T, alpha } from '../lib/tokens';
+import GradientButton from '../components/rep/GradientButton';
+import SecondaryButton from '../components/rep/SecondaryButton';
+import FieldLabel from '../components/rep/FieldLabel';
+
+function formatElapsed(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+const SLOT_LABELS = ['Storefront', 'Promo / endcap', 'Shelf condition', 'Other'] as const;
+
+function PhotoSlot({
+  uri,
+  onPress,
+  disabled,
+  index,
+}: {
+  uri: string | null;
+  onPress: () => void;
+  disabled?: boolean;
+  index: number;
+}) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.85}
+      onPress={onPress}
+      disabled={disabled}
+      style={{
+        flex: 1,
+        aspectRatio: 1,
+        borderRadius: 14,
+        backgroundColor: T.card,
+        borderWidth: uri ? 1 : 2,
+        borderStyle: uri ? 'solid' : 'dashed',
+        borderColor: uri ? T.line : alpha(T.lime, 0.5),
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        opacity: disabled ? 0.6 : 1,
+      }}
+    >
+      {uri ? (
+        <>
+          <Image source={{ uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+          <View
+            style={{
+              position: 'absolute',
+              bottom: 6,
+              right: 6,
+              width: 20,
+              height: 20,
+              borderRadius: 10,
+              backgroundColor: T.lime,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: T.bg, fontSize: 10, fontWeight: '700' }}>✓</Text>
+          </View>
+          <View
+            style={{
+              position: 'absolute',
+              top: 6,
+              left: 6,
+              backgroundColor: alpha(T.bg, 0.65),
+              paddingHorizontal: 6,
+              paddingVertical: 2,
+              borderRadius: 6,
+            }}
+          >
+            <Text style={{ color: T.ink, fontSize: 9.5, fontWeight: '700' }}>{index + 1}</Text>
+          </View>
+        </>
+      ) : (
+        <>
+          <Text style={{ fontSize: 24, color: T.lime }}>⊙</Text>
+          <Text style={{ fontSize: 10, color: T.lime, fontWeight: '700', marginTop: 4, letterSpacing: 0.4 }}>
+            TAP
+          </Text>
+          <Text style={{ fontSize: 10, color: T.dim, marginTop: 2, paddingHorizontal: 8, textAlign: 'center' }}>
+            {SLOT_LABELS[index]}
+          </Text>
+        </>
+      )}
+    </TouchableOpacity>
+  );
+}
 
 export default function InStoreActivityScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { storeId, storeName, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
@@ -30,6 +123,32 @@ export default function InStoreActivityScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [progress, setProgress] = useState<{ index: number; total: number; fraction: number } | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 900, easing: Easing.out(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 900, easing: Easing.in(Easing.ease), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+
+  useEffect(() => {
+    if (!auditStartedAt) return;
+    const start = new Date(auditStartedAt).getTime();
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [auditStartedAt]);
+
+  useEffect(() => {
+    if (auditId) setAuditStep(Number(auditId), '/in-store-activity').catch(() => {});
+  }, [auditId]);
 
   const folderRef = buildFolderName(storeName ?? 'store');
 
@@ -66,7 +185,7 @@ export default function InStoreActivityScreen() {
   };
 
   const pickPhoto = (index: number) => {
-    if (submitted) return;
+    if (submitted || submitting) return;
     Alert.alert('Add photo', undefined, [
       { text: 'Take photo', onPress: () => takeFromCamera(index) },
       { text: 'Choose from library', onPress: () => pickFromLibrary(index) },
@@ -88,11 +207,13 @@ export default function InStoreActivityScreen() {
 
     setSubmitting(true);
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return; }
+    if (!user) {
+      Alert.alert('Error', 'Not authenticated.');
+      setSubmitting(false);
+      return;
+    }
 
-    const filledIndexes = photos
-      .map((p, i) => (p ? i : -1))
-      .filter((i) => i >= 0);
+    const filledIndexes = photos.map((p, i) => (p ? i : -1)).filter((i) => i >= 0);
 
     try {
       const totalUploads = filledIndexes.length;
@@ -104,7 +225,7 @@ export default function InStoreActivityScreen() {
           photos[i]!,
           'in-store-photos',
           `${folderRef}/photo_${i + 1}.jpg`,
-          (f) => setProgress({ index: n + 1, total: totalUploads, fraction: f })
+          (f) => setProgress({ index: n + 1, total: totalUploads, fraction: f }),
         );
         photoPaths[i] = path;
       }
@@ -161,84 +282,153 @@ export default function InStoreActivityScreen() {
     }
   };
 
+  const storeBadge = String(storeName ?? '??').slice(0, 2).toUpperCase();
+  const filledCount = photos.filter(Boolean).length;
+
   return (
-    <ScrollView className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
-      <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace('/home')}>
-        <Text className="text-blue-400 text-sm mb-6">{'< Back'}</Text>
-      </TouchableOpacity>
-
-      <Text className="text-white text-2xl font-bold mb-1">In Store Activity</Text>
-      <Text className="text-gray-500 text-xs mb-6">{storeName}</Text>
-
-      <View className="flex-row flex-wrap gap-3 mb-4">
-        {photos.map((photo, index) => (
-          <View key={index} className="w-[48%]">
-            <Text className="text-gray-400 text-xs mb-1.5 ml-1">Photo {index + 1}</Text>
-            <TouchableOpacity
-              className="bg-gray-800 border border-gray-700 rounded-lg h-40 items-center justify-center overflow-hidden"
-              onPress={() => pickPhoto(index)}
-              disabled={submitted || submitting}
+    <View style={{ flex: 1, backgroundColor: T.bg }}>
+      <ScrollView
+        contentContainerStyle={{ paddingTop: 56, paddingHorizontal: 24, paddingBottom: 16 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Header */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+          <TouchableOpacity
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/home'))}
+            hitSlop={12}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+          >
+            <Text style={{ color: T.dim, fontSize: 16 }}>‹</Text>
+            <Text style={{ color: T.dim, fontSize: 12 }}>Back</Text>
+          </TouchableOpacity>
+          <View style={{ flex: 1 }} />
+          {auditStartedAt && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: alpha(T.orange, 0.18),
+                paddingHorizontal: 11,
+                paddingVertical: 5,
+                borderRadius: 999,
+                gap: 6,
+              }}
             >
-              {photo ? (
-                <Image source={{ uri: photo }} className="w-full h-full" resizeMode="cover" />
-              ) : (
-                <Text className="text-gray-500 text-sm">Tap to take photo</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        ))}
-      </View>
-
-      <View className="mb-4">
-        <Text className="text-gray-400 text-xs mb-1.5 ml-1">Summary</Text>
-        <TextInput
-          className="bg-gray-800 border border-gray-700 rounded-lg p-4 text-white text-sm h-40"
-          placeholder="Enter summary of in-store activity..."
-          placeholderTextColor="#6b7280"
-          value={summary}
-          onChangeText={setSummary}
-          multiline
-          textAlignVertical="top"
-          editable={!submitted}
-        />
-      </View>
-
-      <View className="flex-row gap-3 mt-4 mb-4">
-        <AnimatedButton
-          className={`flex-1 h-12 rounded-lg items-center justify-center ${
-            submitting || submitted ? 'bg-green-800/50' : 'bg-green-600'
-          }`}
-          disabled={submitting || submitted}
-          onPress={handleSubmit}
-        >
-          {submitting ? (
-            <ActivityIndicator color="#fff" size="small" />
-          ) : (
-            <Text className="text-white text-sm font-semibold">{submitted ? 'Saved' : 'Save'}</Text>
+              <Animated.View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: T.orange,
+                  opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }),
+                }}
+              />
+              <Text style={{ color: T.orange, fontSize: 11, fontWeight: '600' }}>
+                {formatElapsed(elapsed)} elapsed
+              </Text>
+            </View>
           )}
-        </AnimatedButton>
+        </View>
 
-        {progress && (
-          <View className="absolute -top-6 left-0 right-0 items-center">
-            <Text className="text-gray-400 text-xs">
-              Uploading photo {progress.index} of {progress.total} — {Math.round(progress.fraction * 100)}%
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+          <View style={{ width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: T.lime }}>
+            <Text style={{ color: T.bg, fontSize: 12, fontWeight: '700' }}>{storeBadge}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 18, fontWeight: '700', color: T.ink, letterSpacing: -0.2 }}>{storeName}</Text>
+            <Text style={{ fontSize: 11.5, color: T.dim, marginTop: 2 }}>In-store activity</Text>
+          </View>
+          {submitted && (
+            <View style={{ backgroundColor: alpha(T.lime, 0.18), paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+              <Text style={{ color: T.lime, fontSize: 10.5, fontWeight: '700' }}>SUBMITTED</Text>
+            </View>
+          )}
+        </View>
+
+        {/* Photos */}
+        <View style={{ marginBottom: 14 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 8, paddingLeft: 4 }}>
+            <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600' }}>
+              Photos
+            </Text>
+            <Text style={{ fontSize: 11, color: filledCount > 0 ? T.lime : T.dim, fontWeight: '600' }}>
+              {filledCount} / 4 captured
             </Text>
           </View>
-        )}
+          <View style={{ gap: 8 }}>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <PhotoSlot uri={photos[0]} onPress={() => pickPhoto(0)} disabled={submitted || submitting} index={0} />
+              <PhotoSlot uri={photos[1]} onPress={() => pickPhoto(1)} disabled={submitted || submitting} index={1} />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <PhotoSlot uri={photos[2]} onPress={() => pickPhoto(2)} disabled={submitted || submitting} index={2} />
+              <PhotoSlot uri={photos[3]} onPress={() => pickPhoto(3)} disabled={submitted || submitting} index={3} />
+            </View>
+          </View>
+        </View>
 
-        <AnimatedButton
-          className="flex-1 h-12 bg-red-400/80 rounded-lg items-center justify-center"
-          onPress={async () => {
-            const hasAnyPhoto = photos.some((p) => p !== null);
-            if (!submitted && hasAnyPhoto) {
-              await handleSubmit();
-            }
-            router.push({ pathname: '/trade-evaluation', params: { storeId, storeName, auditId, auditStartedAt } });
-          }}
-        >
-          <Text className="text-white text-sm font-semibold">Go to Trade Evaluation</Text>
-        </AnimatedButton>
+        {/* Summary */}
+        <View style={{ marginBottom: 14 }}>
+          <FieldLabel>Summary</FieldLabel>
+          <TextInput
+            value={summary}
+            onChangeText={setSummary}
+            multiline
+            placeholder="What did you observe in-store? Highlights, blockers…"
+            placeholderTextColor={T.dimmer}
+            editable={!submitted}
+            style={{
+              backgroundColor: T.card2,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: T.line,
+              minHeight: 130,
+              padding: 14,
+              color: submitted ? T.dim : T.ink,
+              fontSize: 14,
+              textAlignVertical: 'top',
+            }}
+          />
+        </View>
+      </ScrollView>
+
+      {/* Sticky bottom actions */}
+      <View
+        style={{
+          paddingHorizontal: 24,
+          paddingTop: 8,
+          paddingBottom: 16 + insets.bottom,
+          backgroundColor: T.bg,
+          borderTopWidth: 1,
+          borderTopColor: T.line,
+        }}
+      >
+        {progress && (
+          <Text style={{ color: T.dim, fontSize: 11, textAlign: 'center', marginBottom: 6 }}>
+            Uploading photo {progress.index} of {progress.total} — {Math.round(progress.fraction * 100)}%
+          </Text>
+        )}
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <SecondaryButton
+            label={submitting ? 'Saving…' : submitted ? 'Saved' : 'Save'}
+            onPress={handleSubmit}
+            disabled={submitting || submitted}
+            style={{ flex: 0, minWidth: 110 }}
+          />
+          <GradientButton
+            label="Next: trade →"
+            disabled={submitting}
+            onPress={async () => {
+              const hasAnyPhoto = photos.some((p) => p !== null);
+              if (!submitted && hasAnyPhoto) {
+                await handleSubmit();
+              }
+              router.push({ pathname: '/trade-evaluation', params: { storeId, storeName, auditId, auditStartedAt } });
+            }}
+            style={{ flex: 1 }}
+          />
+        </View>
       </View>
-    </ScrollView>
+    </View>
   );
 }

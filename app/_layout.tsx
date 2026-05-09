@@ -2,6 +2,7 @@ import "../global.css";
 import { useEffect, useState, useRef } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { Alert, Platform, View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { supabase } from '../lib/supabase';
 import { startQueueListener, flushQueue } from '../lib/offline-queue';
@@ -130,15 +131,17 @@ export default function RootLayout() {
 
   return (
     <ErrorBoundary>
-      <UpdateGate>
-        <View style={{ flex: 1 }}>
-          <Stack screenOptions={{
-            headerShown: false,
-            animation: 'fade',
-          }} />
-          <UploadIndicator />
-        </View>
-      </UpdateGate>
+      <SafeAreaProvider>
+        <UpdateGate>
+          <View style={{ flex: 1 }}>
+            <Stack screenOptions={{
+              headerShown: false,
+              animation: 'fade',
+            }} />
+            <UploadIndicator />
+          </View>
+        </UpdateGate>
+      </SafeAreaProvider>
     </ErrorBoundary>
   );
 }

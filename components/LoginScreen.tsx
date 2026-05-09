@@ -1,16 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Alert,
+  ScrollView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import NetInfo from '@react-native-community/netinfo';
+import Constants from 'expo-constants';
 import { supabase } from '../lib/supabase';
 import {
   cacheCredentials,
@@ -25,15 +27,21 @@ import {
   MOBILE_ACCESS_DENIED,
   sessionHasMobileAccess,
 } from '../lib/roles';
-import AnimatedButton from './AnimatedButton';
+import { T, alpha } from '../lib/tokens';
+import BrandMark from './rep/BrandMark';
+import GradientButton from './rep/GradientButton';
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [hasCached, setHasCached] = useState(false);
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const passwordRef = useRef<TextInput>(null);
+  const version = Constants.expoConfig?.version ?? null;
 
   useEffect(() => {
     NetInfo.fetch().then((state) => setIsOnline(!!state.isConnected));
@@ -56,9 +64,6 @@ export default function LoginScreen() {
       Alert.alert('Error', error.message);
       return false;
     }
-    // Reject anyone whose role does not allow the mobile app. Sign them out,
-    // do not cache their credentials, do not cache their session — they
-    // should not be able to come back via offline mode either.
     if (!sessionHasMobileAccess(signedIn.session)) {
       await supabase.auth.signOut();
       await clearCachedCredentials();
@@ -78,7 +83,7 @@ export default function LoginScreen() {
         'Offline sign-in failed',
         hasCached
           ? 'Email or password does not match cached credentials.'
-          : 'You must sign in online at least once before using offline mode.'
+          : 'You must sign in online at least once before using offline mode.',
       );
       return false;
     }
@@ -86,12 +91,10 @@ export default function LoginScreen() {
     if (!restored) {
       Alert.alert(
         'Offline sign-in failed',
-        'No saved session is available. Connect to the internet to sign in.'
+        'No saved session is available. Connect to the internet to sign in.',
       );
       return false;
     }
-    // Pull the restored session and re-verify the role; revokes for
-    // demoted accounts also require online to refresh.
     const { data } = await supabase.auth.getSession();
     if (!sessionHasMobileAccess(data.session)) {
       await supabase.auth.signOut();
@@ -103,7 +106,7 @@ export default function LoginScreen() {
   };
 
   const handleLogin = async () => {
-    if (!email || !password) return;
+    if (!email || !password || loading) return;
     setLoading(true);
     const ok = isOnline ? await onlineLogin() : await offlineLogin();
     setLoading(false);
@@ -115,69 +118,175 @@ export default function LoginScreen() {
 
   return (
     <KeyboardAvoidingView
-      className="flex-1 bg-gray-900 justify-center px-8"
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      style={{ flex: 1, backgroundColor: T.bg }}
     >
-      <View className="mb-10">
-        <Text className="text-blue-400 text-xs tracking-[4px] font-light">SALES</Text>
-        <Text className="text-white text-3xl font-bold tracking-widest">INNOVATIONS</Text>
-      </View>
-      <Text className="text-gray-400 text-sm mb-6">Sign in to your account</Text>
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          paddingHorizontal: 24,
+          paddingTop: 24 + insets.top,
+          paddingBottom: 24 + insets.bottom,
+          justifyContent: 'space-between',
+        }}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Connection chip */}
+        <View style={{ alignItems: 'center' }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              backgroundColor: isOnline ? alpha(T.lime, 0.15) : alpha(T.gold, 0.18),
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+            }}
+          >
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: isOnline ? T.lime : T.gold,
+              }}
+            />
+            <Text style={{ color: isOnline ? T.lime : T.gold, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.4 }}>
+              {isOnline ? 'ONLINE' : 'OFFLINE'}
+            </Text>
+          </View>
+        </View>
 
-      {!isOnline && (
-        <View className="bg-amber-600/20 border border-amber-600/40 rounded-lg px-3 py-2 mb-4">
-          <Text className="text-amber-300 text-xs">
-            {hasCached
-              ? 'Offline mode — using cached credentials.'
-              : 'No internet connection. You must be online for first sign-in.'}
+        {/* Brand block */}
+        <View style={{ alignItems: 'center', gap: 14, marginTop: 28 }}>
+          <BrandMark size={88} />
+          <Text style={{ fontSize: 26, fontWeight: '700', color: T.ink, letterSpacing: -0.6, marginTop: 6, textAlign: 'center' }}>
+            Sales Innovations<Text style={{ color: T.orange }}>.</Text> App
+          </Text>
+          <Text style={{ fontSize: 14, color: T.dim, textAlign: 'center', maxWidth: 280 }}>
+            Field rep app · clock in, audit, ship.
           </Text>
         </View>
-      )}
 
-      <Text className="text-gray-400 text-xs mb-1.5 ml-1">Email</Text>
-      <TextInput
-        className="bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-white text-sm mb-5"
-        placeholder="you@company.com"
-        placeholderTextColor="#6b7280"
-        value={email}
-        onChangeText={setEmail}
-        keyboardType="email-address"
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
+        {/* Form */}
+        <View style={{ gap: 12, marginTop: 32 }}>
+          {!isOnline && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: 10,
+                backgroundColor: alpha(T.gold, 0.12),
+                borderColor: alpha(T.gold, 0.4),
+                borderWidth: 1,
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+              }}
+            >
+              <Text style={{ color: T.gold, fontSize: 13 }}>!</Text>
+              <Text style={{ color: T.gold, fontSize: 12, flex: 1, lineHeight: 16 }}>
+                {hasCached
+                  ? 'Offline mode — using cached credentials.'
+                  : 'No internet. Sign in online once first.'}
+              </Text>
+            </View>
+          )}
 
-      <Text className="text-gray-400 text-xs mb-1.5 ml-1">Password</Text>
-      <TextInput
-        className="bg-gray-800 border border-gray-700 rounded-lg h-12 px-4 text-white text-sm mb-6"
-        placeholder="••••••••"
-        placeholderTextColor="#6b7280"
-        value={password}
-        onChangeText={setPassword}
-        secureTextEntry
-      />
+          <View>
+            <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8, paddingLeft: 4 }}>
+              Work email
+            </Text>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                paddingHorizontal: 14,
+                paddingVertical: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+              }}
+            >
+              <Text style={{ color: T.dimmer, fontSize: 16, fontWeight: '600' }}>@</Text>
+              <TextInput
+                style={{ flex: 1, color: T.ink, fontSize: 15, padding: 0 }}
+                placeholder="you@company.com"
+                placeholderTextColor={T.dimmer}
+                value={email}
+                onChangeText={setEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="next"
+                onSubmitEditing={() => passwordRef.current?.focus()}
+                blurOnSubmit={false}
+              />
+            </View>
+          </View>
 
-      <AnimatedButton
-        className={`h-12 rounded-lg items-center justify-center ${
-          isDisabled || offlineButFirstTime ? 'bg-blue-800/50' : 'bg-blue-600'
-        }`}
-        onPress={handleLogin}
-        disabled={isDisabled || offlineButFirstTime}
-      >
-        {loading ? (
-          <ActivityIndicator color="#fff" size="small" />
-        ) : (
-          <Text className="text-white text-sm font-semibold">
-            {isOnline ? 'Sign In' : 'Sign In (offline)'}
+          <View>
+            <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8, paddingLeft: 4 }}>
+              Password
+            </Text>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                paddingHorizontal: 14,
+                paddingVertical: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+              }}
+            >
+              <Text style={{ color: T.dimmer, fontSize: 16 }}>🔒</Text>
+              <TextInput
+                ref={passwordRef}
+                style={{ flex: 1, color: T.ink, fontSize: 15, padding: 0 }}
+                placeholder="••••••••"
+                placeholderTextColor={T.dimmer}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPassword}
+                returnKeyType="go"
+                onSubmitEditing={handleLogin}
+              />
+              <TouchableOpacity onPress={() => setShowPassword((v) => !v)} hitSlop={8}>
+                <Text style={{ fontSize: 11, color: T.orange, fontWeight: '700', letterSpacing: 0.5 }}>
+                  {showPassword ? 'HIDE' : 'SHOW'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={{ marginTop: 10 }}>
+            <GradientButton
+              label={loading ? 'Signing in…' : isOnline ? 'Sign in →' : 'Sign in (offline) →'}
+              loading={loading}
+              disabled={isDisabled || offlineButFirstTime}
+              onPress={handleLogin}
+            />
+          </View>
+        </View>
+
+        {/* Footer */}
+        <View style={{ alignItems: 'center', gap: 6, marginTop: 24 }}>
+          <Text style={{ fontSize: 13, color: T.dim, textAlign: 'center' }}>
+            Don't have an account?{' '}
+            <Text style={{ color: T.orange, fontWeight: '600' }}>Contact your admin</Text>
           </Text>
-        )}
-      </AnimatedButton>
-
-      <View className="flex-row justify-center mt-8">
-        <Text className="text-gray-500 text-xs">Don't have an account? </Text>
-        <TouchableOpacity>
-          <Text className="text-blue-400 text-xs">Contact your admin</Text>
-        </TouchableOpacity>
-      </View>
+          {version && (
+            <Text style={{ fontSize: 11, color: T.dimmer, letterSpacing: 0.4 }}>v{version}</Text>
+          )}
+        </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }

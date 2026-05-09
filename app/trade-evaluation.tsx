@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,16 +7,29 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { enqueueDbInsert } from '../lib/offline-queue';
 import { endAudit } from '../lib/audits';
 import { formatDuration } from '../lib/time-entries';
-import AnimatedButton from '../components/AnimatedButton';
+import { setAuditStep, clearAuditStep } from '../lib/audit-progress';
+import { T, alpha } from '../lib/tokens';
+import SecondaryButton from '../components/rep/SecondaryButton';
+import FieldLabel from '../components/rep/FieldLabel';
+
+function formatElapsed(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 export default function TradeEvaluationScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { storeId, storeName, auditId, auditStartedAt } = useLocalSearchParams<{
     storeId: string;
     storeName: string;
@@ -28,6 +41,32 @@ export default function TradeEvaluationScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [completing, setCompleting] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 900, easing: Easing.out(Easing.ease), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 900, easing: Easing.in(Easing.ease), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+
+  useEffect(() => {
+    if (!auditStartedAt) return;
+    const start = new Date(auditStartedAt).getTime();
+    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [auditStartedAt]);
+
+  useEffect(() => {
+    if (auditId) setAuditStep(Number(auditId), '/trade-evaluation').catch(() => {});
+  }, [auditId]);
 
   const handleSave = async () => {
     if (submitted) return;
@@ -38,7 +77,11 @@ export default function TradeEvaluationScreen() {
 
     setSubmitting(true);
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { Alert.alert('Error', 'Not authenticated.'); setSubmitting(false); return; }
+    if (!user) {
+      Alert.alert('Error', 'Not authenticated.');
+      setSubmitting(false);
+      return;
+    }
 
     const record = {
       user_id: user.id,
@@ -78,11 +121,10 @@ export default function TradeEvaluationScreen() {
     setCompleting(true);
     try {
       const durationSeconds = await endAudit(Number(auditId), auditStartedAt);
-      Alert.alert(
-        'Audit Complete',
-        `Duration: ${formatDuration(durationSeconds)}.`,
-        [{ text: 'OK', onPress: () => router.replace('/home') }]
-      );
+      await clearAuditStep().catch(() => {});
+      Alert.alert('Audit complete', `Duration: ${formatDuration(durationSeconds)}.`, [
+        { text: 'OK', onPress: () => router.replace('/home') },
+      ]);
     } catch (e: any) {
       Alert.alert('Error', e.message ?? 'Could not end the audit. Try again when online.');
     } finally {
@@ -90,57 +132,151 @@ export default function TradeEvaluationScreen() {
     }
   };
 
+  const storeBadge = String(storeName ?? '??').slice(0, 2).toUpperCase();
+
   return (
-    <ScrollView className="flex-1 bg-gray-900" contentContainerClassName="px-8 pt-16 pb-10" keyboardShouldPersistTaps="handled">
-      <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace('/home')}>
-        <Text className="text-blue-400 text-sm mb-6">{'< Back'}</Text>
-      </TouchableOpacity>
-
-      <Text className="text-white text-2xl font-bold mb-1">Trade Evaluation</Text>
-      <Text className="text-gray-500 text-xs mb-6">{storeName}</Text>
-
-      <View className="mb-4">
-        <TextInput
-          className="bg-gray-800 border border-gray-700 rounded-lg p-4 text-white text-sm h-60"
-          placeholder="Give a summary of any concerns or comments on what is happening inside the store"
-          placeholderTextColor="#6b7280"
-          value={summary}
-          onChangeText={setSummary}
-          multiline
-          textAlignVertical="top"
-          editable={!submitted}
-        />
-      </View>
-
-      <View className="flex-row gap-3 mt-4 mb-4">
-        <AnimatedButton
-          className={`flex-1 h-12 rounded-lg items-center justify-center ${
-            submitting || submitted ? 'bg-green-800/50' : 'bg-green-600'
-          }`}
-          disabled={submitting || submitted}
-          onPress={handleSave}
-        >
-          {submitting ? (
-            <ActivityIndicator color="#fff" size="small" />
-          ) : (
-            <Text className="text-white text-sm font-semibold">{submitted ? 'Saved' : 'Save'}</Text>
+    <View style={{ flex: 1, backgroundColor: T.bg }}>
+      <ScrollView
+        contentContainerStyle={{ paddingTop: 56, paddingHorizontal: 24, paddingBottom: 16 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Header */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+          <TouchableOpacity
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/home'))}
+            hitSlop={12}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+          >
+            <Text style={{ color: T.dim, fontSize: 16 }}>‹</Text>
+            <Text style={{ color: T.dim, fontSize: 12 }}>Back</Text>
+          </TouchableOpacity>
+          <View style={{ flex: 1 }} />
+          {auditStartedAt && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: alpha(T.orange, 0.18),
+                paddingHorizontal: 11,
+                paddingVertical: 5,
+                borderRadius: 999,
+                gap: 6,
+              }}
+            >
+              <Animated.View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: T.orange,
+                  opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }),
+                }}
+              />
+              <Text style={{ color: T.orange, fontSize: 11, fontWeight: '600' }}>
+                {formatElapsed(elapsed)} elapsed
+              </Text>
+            </View>
           )}
-        </AnimatedButton>
+        </View>
 
-        <AnimatedButton
-          className={`flex-1 h-12 rounded-lg items-center justify-center ${
-            completing ? 'bg-blue-800/50' : 'bg-blue-600'
-          }`}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+          <View style={{ width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: T.gold }}>
+            <Text style={{ color: T.bg, fontSize: 12, fontWeight: '700' }}>{storeBadge}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 18, fontWeight: '700', color: T.ink, letterSpacing: -0.2 }}>{storeName}</Text>
+            <Text style={{ fontSize: 11.5, color: T.dim, marginTop: 2 }}>Trade evaluation · last step</Text>
+          </View>
+          {submitted && (
+            <View style={{ backgroundColor: alpha(T.lime, 0.18), paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+              <Text style={{ color: T.lime, fontSize: 10.5, fontWeight: '700' }}>SUBMITTED</Text>
+            </View>
+          )}
+        </View>
+
+        {/* Summary */}
+        <View style={{ marginBottom: 14 }}>
+          <FieldLabel>Summary</FieldLabel>
+          <TextInput
+            value={summary}
+            onChangeText={setSummary}
+            multiline
+            placeholder="Concerns or comments about what's happening inside the store…"
+            placeholderTextColor={T.dimmer}
+            editable={!submitted}
+            style={{
+              backgroundColor: T.card2,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: T.line,
+              minHeight: 200,
+              padding: 14,
+              color: submitted ? T.dim : T.ink,
+              fontSize: 14,
+              textAlignVertical: 'top',
+            }}
+          />
+        </View>
+
+        <View
+          style={{
+            backgroundColor: alpha(T.cyan, 0.1),
+            borderColor: alpha(T.cyan, 0.3),
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+          }}
+        >
+          <Text style={{ color: T.cyan, fontSize: 11.5, lineHeight: 16 }}>
+            Tap End audit to finalize this visit. Your manager sees it land in real time.
+          </Text>
+        </View>
+      </ScrollView>
+
+      {/* Sticky bottom actions */}
+      <View
+        style={{
+          flexDirection: 'row',
+          gap: 10,
+          paddingHorizontal: 24,
+          paddingTop: 8,
+          paddingBottom: 16 + insets.bottom,
+          backgroundColor: T.bg,
+          borderTopWidth: 1,
+          borderTopColor: T.line,
+        }}
+      >
+        <SecondaryButton
+          label={submitting ? 'Saving…' : submitted ? 'Saved' : 'Save'}
+          onPress={handleSave}
+          disabled={submitting || submitted}
+          style={{ flex: 0, minWidth: 110 }}
+        />
+        <TouchableOpacity
+          activeOpacity={0.85}
           disabled={completing}
           onPress={handleEndAudit}
+          style={{
+            flex: 1,
+            paddingVertical: 14,
+            paddingHorizontal: 16,
+            borderRadius: 14,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexDirection: 'row',
+            gap: 8,
+            backgroundColor: '#16A34A',
+            opacity: completing ? 0.5 : 1,
+          }}
         >
           {completing ? (
             <ActivityIndicator color="#fff" size="small" />
           ) : (
-            <Text className="text-white text-sm font-semibold">End Audit</Text>
+            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>End audit ✓</Text>
           )}
-        </AnimatedButton>
+        </TouchableOpacity>
       </View>
-    </ScrollView>
+    </View>
   );
 }
