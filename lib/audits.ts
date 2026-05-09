@@ -5,7 +5,10 @@ export type AuditHandle = {
   started_at: string;
 };
 
-export async function startAudit(storeId: number): Promise<AuditHandle> {
+export async function startAudit(
+  storeId: number,
+  coords?: { latitude: number; longitude: number } | null,
+): Promise<AuditHandle> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) throw new Error('Not authenticated');
 
@@ -16,6 +19,8 @@ export async function startAudit(storeId: number): Promise<AuditHandle> {
       user_id: user.id,
       store_id: storeId,
       started_at: startedAt,
+      latitude: coords?.latitude ?? null,
+      longitude: coords?.longitude ?? null,
     })
     .select('id, started_at')
     .single();

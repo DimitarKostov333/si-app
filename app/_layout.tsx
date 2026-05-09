@@ -8,6 +8,7 @@ import { startQueueListener, flushQueue } from '../lib/offline-queue';
 import { initSentry, ErrorBoundary } from '../lib/sentry';
 import { cacheSession } from '../lib/offline-auth';
 import { reportAppVersion } from '../lib/version-report';
+import { recordAppLogin, recordAppLogout } from '../lib/app-events';
 import { hasCompletedOnboarding } from '../lib/onboarding';
 import UpdateGate from '../components/UpdateGate';
 import UploadIndicator from '../components/UploadIndicator';
@@ -32,6 +33,7 @@ export default function RootLayout() {
   const segments = useSegments();
   const [biometricVerified, setBiometricVerified] = useState(false);
   const biometricChecked = useRef(false);
+  const lastUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     startQueueListener();
@@ -40,6 +42,18 @@ export default function RootLayout() {
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      if (_event === 'SIGNED_IN' && session?.user?.id) {
+        recordAppLogin(session.user.id).catch(() => {});
+        lastUserIdRef.current = session.user.id;
+      } else if (_event === 'SIGNED_OUT') {
+        if (lastUserIdRef.current) {
+          recordAppLogout(lastUserIdRef.current).catch(() => {});
+        }
+        lastUserIdRef.current = null;
+      } else if (session?.user?.id) {
+        lastUserIdRef.current = session.user.id;
+      }
+
       if (session) {
         cacheSession(session).catch(() => {});
         reportAppVersion().catch(() => {});

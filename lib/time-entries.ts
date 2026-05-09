@@ -7,6 +7,8 @@ export type TimeEntry = {
   clocked_in_at: string;
   clocked_out_at: string | null;
   duration_seconds: number | null;
+  latitude: number | null;
+  longitude: number | null;
 };
 
 export async function getOpenEntry(): Promise<TimeEntry | null> {
@@ -26,7 +28,10 @@ export async function getOpenEntry(): Promise<TimeEntry | null> {
   return data ?? null;
 }
 
-export async function clockIn(storeId: number): Promise<TimeEntry> {
+export async function clockIn(
+  storeId: number,
+  coords?: { latitude: number; longitude: number } | null,
+): Promise<TimeEntry> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) throw new Error('Not authenticated');
 
@@ -39,6 +44,8 @@ export async function clockIn(storeId: number): Promise<TimeEntry> {
       user_id: user.id,
       store_id: storeId,
       clocked_in_at: new Date().toISOString(),
+      latitude: coords?.latitude ?? null,
+      longitude: coords?.longitude ?? null,
     })
     .select('*')
     .single();

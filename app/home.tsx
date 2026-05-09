@@ -111,7 +111,7 @@ export default function HomeScreen() {
         await clockOutRequest(openEntry.id, openEntry.clocked_in_at);
         setOpenEntry(null);
       } else {
-        const entry = await clockInRequest(selected!.id);
+        const entry = await clockInRequest(selected!.id, coords);
         setOpenEntry(entry);
       }
     } catch (e: any) {
@@ -271,7 +271,7 @@ export default function HomeScreen() {
     if (!selected || !coords) return;
     setStartingAudit(true);
     try {
-      const handle = await startAudit(selected.id);
+      const handle = await startAudit(selected.id, coords);
       router.push({
         pathname: '/store',
         params: {
