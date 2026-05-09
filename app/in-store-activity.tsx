@@ -17,11 +17,12 @@ import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
 import { uploadPhoto, buildFolderName } from '../lib/photos';
 import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
-import { setAuditStep } from '../lib/audit-progress';
+import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
+import VoiceInputButton from '../components/rep/VoiceInputButton';
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -149,6 +150,35 @@ export default function InStoreActivityScreen() {
   useEffect(() => {
     if (auditId) setAuditStep(Number(auditId), '/in-store-activity').catch(() => {});
   }, [auditId]);
+
+  const draftRestored = useRef(false);
+  useEffect(() => {
+    if (!auditId || draftRestored.current) return;
+    draftRestored.current = true;
+    getFormDraft<{ summary: string }>(Number(auditId), '/in-store-activity')
+      .then((d) => {
+        if (d?.summary) setSummary(d.summary);
+      })
+      .catch(() => {});
+  }, [auditId]);
+
+  useEffect(() => {
+    if (!auditId || !draftRestored.current || submitted) return;
+    const handle = setTimeout(() => {
+      if (!summary.trim()) {
+        clearFormDraft(Number(auditId), '/in-store-activity').catch(() => {});
+      } else {
+        setFormDraft(Number(auditId), '/in-store-activity', { summary }).catch(() => {});
+      }
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [auditId, summary, submitted]);
+
+  useEffect(() => {
+    if (auditId && submitted) {
+      clearFormDraft(Number(auditId), '/in-store-activity').catch(() => {});
+    }
+  }, [auditId, submitted]);
 
   const folderRef = buildFolderName(storeName ?? 'store');
 
@@ -369,7 +399,16 @@ export default function InStoreActivityScreen() {
 
         {/* Summary */}
         <View style={{ marginBottom: 14 }}>
-          <FieldLabel>Summary</FieldLabel>
+          <FieldLabel
+            hint={
+              <VoiceInputButton
+                disabled={submitted || submitting}
+                onTranscript={(t) => setSummary((prev) => (prev ? `${prev} ${t}` : t))}
+              />
+            }
+          >
+            Summary
+          </FieldLabel>
           <TextInput
             value={summary}
             onChangeText={setSummary}

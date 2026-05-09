@@ -25,10 +25,11 @@ import {
 } from '../lib/product-cascade';
 import { supabase } from '../lib/supabase';
 import { enqueue, flushQueue } from '../lib/offline-queue';
-import { setAuditStep } from '../lib/audit-progress';
+import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { T, alpha } from '../lib/tokens';
 import Dropdown from '../components/Dropdown';
 import FieldLabel from '../components/rep/FieldLabel';
+import BarcodeScannerModal from '../components/rep/BarcodeScannerModal';
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -98,6 +99,7 @@ export default function StoreScreen() {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -123,6 +125,70 @@ export default function StoreScreen() {
   useEffect(() => {
     if (auditId) setAuditStep(Number(auditId), '/store').catch(() => {});
   }, [auditId]);
+
+  // Restore the most recent in-progress draft (if any) on mount.
+  const draftRestored = useRef(false);
+  useEffect(() => {
+    if (!auditId || draftRestored.current) return;
+    draftRestored.current = true;
+    getFormDraft<{
+      brand: string;
+      type: string;
+      article: string;
+      measure: string;
+      packSize: string;
+      quantity: string;
+      unit: 'shrinks' | 'cases';
+      priceUpdated: boolean;
+      expiryDate: string | null;
+    }>(Number(auditId), '/store')
+      .then((d) => {
+        if (!d) return;
+        if (d.brand) setSelectedBrand(d.brand);
+        if (d.type) setSelectedType(d.type);
+        if (d.article) setSelectedArticle(d.article);
+        if (d.measure) setSelectedMeasure(d.measure);
+        if (d.packSize) setSelectedPackSize(d.packSize);
+        if (d.quantity) setQuantity(d.quantity);
+        if (d.unit) setUnit(d.unit);
+        if (typeof d.priceUpdated === 'boolean') setPriceUpdated(d.priceUpdated);
+        if (d.expiryDate) setExpiryDate(new Date(d.expiryDate));
+      })
+      .catch(() => {});
+  }, [auditId]);
+
+  // Debounced auto-save on field changes.
+  useEffect(() => {
+    if (!auditId || !draftRestored.current) return;
+    const handle = setTimeout(() => {
+      const isEmpty =
+        !selectedBrand &&
+        !selectedType &&
+        !selectedArticle &&
+        !selectedMeasure &&
+        !selectedPackSize &&
+        !quantity &&
+        unit === 'shrinks' &&
+        !priceUpdated &&
+        !expiryDate;
+      if (isEmpty) {
+        clearFormDraft(Number(auditId), '/store').catch(() => {});
+      } else {
+        setFormDraft(Number(auditId), '/store', {
+          brand: selectedBrand,
+          type: selectedType,
+          article: selectedArticle,
+          measure: selectedMeasure,
+          packSize: selectedPackSize,
+          quantity,
+          unit,
+          priceUpdated,
+          expiryDate: expiryDate ? expiryDate.toISOString() : null,
+        }).catch(() => {});
+      }
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, priceUpdated, expiryDate]);
 
   useEffect(() => {
     getProducts()
@@ -247,6 +313,21 @@ export default function StoreScreen() {
     expiryDate
   );
 
+  const handleScanned = (code: string) => {
+    const trimmed = code.trim();
+    const match = products.find((p) => p.pnp_article_no === trimmed || p.supplier_product_code === trimmed);
+    setScannerOpen(false);
+    if (!match) {
+      Alert.alert('No match', `No product found for code "${trimmed}".`);
+      return;
+    }
+    setSelectedBrand(match.brand);
+    setSelectedType(match.type);
+    setSelectedArticle(match.article_description);
+    setSelectedMeasure(match.measure);
+    setSelectedPackSize(String(match.pack_size));
+  };
+
   const handleClearForm = () => {
     if (!isFormDirty) {
       resetForm();
@@ -311,6 +392,28 @@ export default function StoreScreen() {
             <Text style={{ fontSize: 11.5, color: T.dim, marginTop: 2 }}>{tradeChannel ? `Audit · ${tradeChannel}` : 'Audit in progress'}</Text>
           </View>
         </View>
+
+        {/* Scan barcode shortcut */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => setScannerOpen(true)}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            backgroundColor: alpha(T.cyan, 0.12),
+            borderColor: alpha(T.cyan, 0.4),
+            borderWidth: 1,
+            borderRadius: 14,
+            paddingVertical: 12,
+            paddingHorizontal: 14,
+            marginBottom: 16,
+          }}
+        >
+          <Text style={{ color: T.cyan, fontSize: 18 }}>⊞</Text>
+          <Text style={{ color: T.cyan, fontSize: 14, fontWeight: '700' }}>Scan barcode to autofill</Text>
+        </TouchableOpacity>
 
         {/* Product cascade */}
         <Dropdown
@@ -512,6 +615,12 @@ export default function StoreScreen() {
           )}
         </TouchableOpacity>
       </View>
+
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={handleScanned}
+      />
     </View>
   );
 }

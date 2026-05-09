@@ -23,7 +23,7 @@ import {
 } from '../lib/product-cascade';
 import { supabase } from '../lib/supabase';
 import { enqueue, flushQueue } from '../lib/offline-queue';
-import { setAuditStep } from '../lib/audit-progress';
+import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import Dropdown from '../components/Dropdown';
 import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
@@ -119,6 +119,60 @@ export default function OrdersScreen() {
   useEffect(() => {
     if (auditId) setAuditStep(Number(auditId), '/orders').catch(() => {});
   }, [auditId]);
+
+  const draftRestored = useRef(false);
+  useEffect(() => {
+    if (!auditId || draftRestored.current) return;
+    draftRestored.current = true;
+    getFormDraft<{
+      brand: string;
+      type: string;
+      article: string;
+      measure: string;
+      packSize: string;
+      quantity: string;
+      unit: 'shrinks' | 'cases';
+    }>(Number(auditId), '/orders')
+      .then((d) => {
+        if (!d) return;
+        if (d.brand) setSelectedBrand(d.brand);
+        if (d.type) setSelectedType(d.type);
+        if (d.article) setSelectedArticle(d.article);
+        if (d.measure) setSelectedMeasure(d.measure);
+        if (d.packSize) setSelectedPackSize(d.packSize);
+        if (d.quantity) setQuantity(d.quantity);
+        if (d.unit) setUnit(d.unit);
+      })
+      .catch(() => {});
+  }, [auditId]);
+
+  useEffect(() => {
+    if (!auditId || !draftRestored.current) return;
+    const handle = setTimeout(() => {
+      const isEmpty =
+        !selectedBrand &&
+        !selectedType &&
+        !selectedArticle &&
+        !selectedMeasure &&
+        !selectedPackSize &&
+        !quantity &&
+        unit === 'shrinks';
+      if (isEmpty) {
+        clearFormDraft(Number(auditId), '/orders').catch(() => {});
+      } else {
+        setFormDraft(Number(auditId), '/orders', {
+          brand: selectedBrand,
+          type: selectedType,
+          article: selectedArticle,
+          measure: selectedMeasure,
+          packSize: selectedPackSize,
+          quantity,
+          unit,
+        }).catch(() => {});
+      }
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit]);
 
   useEffect(() => {
     getProducts()

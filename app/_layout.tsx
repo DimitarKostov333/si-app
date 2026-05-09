@@ -1,7 +1,7 @@
 import "../global.css";
 import { useEffect, useState, useRef } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
-import { Alert, Platform, View } from 'react-native';
+import { Alert, AppState, Platform, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { supabase } from '../lib/supabase';
@@ -18,7 +18,7 @@ import UploadIndicator from '../components/UploadIndicator';
 initSentry();
 
 const SESSION_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
-const AUTHED_ROUTES = ['home', 'store', 'orders', 'competitor-activity', 'in-store-activity', 'trade-evaluation', 'onboarding'];
+const AUTHED_ROUTES = ['home', 'store', 'orders', 'competitor-activity', 'in-store-activity', 'trade-evaluation', 'audit-summary', 'onboarding'];
 const BIOMETRIC_KEY = 'biometric_enabled';
 
 async function isBiometricEnabled(): Promise<boolean> {
@@ -40,6 +40,11 @@ export default function RootLayout() {
   useEffect(() => {
     startQueueListener();
     flushQueue().catch(() => {});
+
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') flushQueue().catch(() => {});
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {

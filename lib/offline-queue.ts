@@ -3,7 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import NetInfo from '@react-native-community/netinfo';
 import { supabase } from './supabase';
 import { uploadFile, resizePhoto } from './photos';
-import { setQueueState } from './queue-state';
+import { setQueueState, setPending, markSyncedNow } from './queue-state';
 
 let flushInFlight: Promise<{ sent: number; failed: number }> | null = null;
 
@@ -67,12 +67,12 @@ async function writeQueue(queue: PendingRecord[]): Promise<void> {
   try {
     if (Platform.OS === 'web') {
       localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-      return;
+    } else {
+      const path = queueFilePath();
+      if (path) await FileSystem.writeAsStringAsync(path, JSON.stringify(queue));
     }
-    const path = queueFilePath();
-    if (!path) return;
-    await FileSystem.writeAsStringAsync(path, JSON.stringify(queue));
   } catch {}
+  setPending(queue.length);
 }
 
 async function ensurePhotosDir(): Promise<string | null> {
@@ -142,7 +142,11 @@ export function flushQueue(): Promise<{ sent: number; failed: number }> {
   flushInFlight = (async () => {
     try {
       const queue = await readQueue();
-      if (queue.length === 0) return { sent: 0, failed: 0 };
+      setPending(queue.length);
+      if (queue.length === 0) {
+        markSyncedNow();
+        return { sent: 0, failed: 0 };
+      }
 
       setQueueState({ status: 'uploading', current: 0, total: queue.length });
 
@@ -184,9 +188,10 @@ export function flushQueue(): Promise<{ sent: number; failed: number }> {
       }
 
       await writeQueue(remaining);
+      if (remaining.length === 0 && sent > 0) markSyncedNow();
       return { sent, failed: remaining.length };
     } finally {
-      setQueueState({ status: 'idle' });
+      setQueueState({ status: 'idle', current: 0, total: 0 });
       flushInFlight = null;
     }
   })();
@@ -203,6 +208,11 @@ let listenerStarted = false;
 export function startQueueListener(): void {
   if (listenerStarted) return;
   listenerStarted = true;
+
+  // Seed the initial pending count so the UI can render it immediately.
+  getPendingCount()
+    .then((n) => setPending(n))
+    .catch(() => {});
 
   NetInfo.addEventListener((state) => {
     if (state.isConnected) {

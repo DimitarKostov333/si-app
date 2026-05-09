@@ -17,11 +17,12 @@ import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
 import { uploadPhoto, buildFolderName } from '../lib/photos';
 import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
-import { setAuditStep } from '../lib/audit-progress';
+import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
+import VoiceInputButton from '../components/rep/VoiceInputButton';
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -132,6 +133,35 @@ export default function CompetitorActivityScreen() {
   useEffect(() => {
     if (auditId) setAuditStep(Number(auditId), '/competitor-activity').catch(() => {});
   }, [auditId]);
+
+  const draftRestored = useRef(false);
+  useEffect(() => {
+    if (!auditId || draftRestored.current) return;
+    draftRestored.current = true;
+    getFormDraft<{ notes: string }>(Number(auditId), '/competitor-activity')
+      .then((d) => {
+        if (d?.notes) setNotes(d.notes);
+      })
+      .catch(() => {});
+  }, [auditId]);
+
+  useEffect(() => {
+    if (!auditId || !draftRestored.current || submitted) return;
+    const handle = setTimeout(() => {
+      if (!notes.trim()) {
+        clearFormDraft(Number(auditId), '/competitor-activity').catch(() => {});
+      } else {
+        setFormDraft(Number(auditId), '/competitor-activity', { notes }).catch(() => {});
+      }
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [auditId, notes, submitted]);
+
+  useEffect(() => {
+    if (auditId && submitted) {
+      clearFormDraft(Number(auditId), '/competitor-activity').catch(() => {});
+    }
+  }, [auditId, submitted]);
 
   const takeFromCamera = async (setPhoto: (uri: string | null) => void) => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
@@ -323,7 +353,16 @@ export default function CompetitorActivityScreen() {
 
         {/* Notes */}
         <View style={{ marginBottom: 14 }}>
-          <FieldLabel>Notes</FieldLabel>
+          <FieldLabel
+            hint={
+              <VoiceInputButton
+                disabled={submitted || submitting}
+                onTranscript={(t) => setNotes((prev) => (prev ? `${prev} ${t}` : t))}
+              />
+            }
+          >
+            Notes
+          </FieldLabel>
           <TextInput
             value={notes}
             onChangeText={setNotes}

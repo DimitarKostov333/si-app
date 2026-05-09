@@ -3,7 +3,7 @@
     "name": "Strategic Merchandising App",
     "slug": "si",
     "scheme": "si",
-    "version": "1.6.13",
+    "version": "1.6.14",
     "platforms": [
       "ios",
       "android",
@@ -48,8 +48,15 @@
           "photosPermission": "Allow SI to access your photo library to attach store photos."
         }
       ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SI to access your camera to scan product barcodes."
+        }
+      ],
       "@react-native-community/datetimepicker",
-      "@sentry/react-native"
+      "@sentry/react-native",
+      "expo-speech-recognition"
     ],
     "extra": {
       "eas": {

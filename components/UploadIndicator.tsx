@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { View, Text, ActivityIndicator } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { getQueueState, subscribeQueueState, QueueState } from '../lib/queue-state';
+import { T } from '../lib/tokens';
 
 export default function UploadIndicator() {
   const [state, setState] = useState<QueueState>(getQueueState());
 
   useEffect(() => subscribeQueueState(setState), []);
 
-  if (state.status === 'idle') return null;
+  if (state.status !== 'uploading') return null;
 
   return (
     <View
@@ -22,10 +23,24 @@ export default function UploadIndicator() {
         elevation: 9999,
       }}
     >
-      <View className="flex-row items-center bg-blue-600 rounded-full px-4 py-2 shadow-lg">
-        <ActivityIndicator color="#fff" size="small" />
-        <Text className="text-white text-xs font-semibold ml-2">
-          Uploading {state.current} of {state.total}…
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          backgroundColor: T.cyan,
+          paddingHorizontal: 14,
+          paddingVertical: 8,
+          borderRadius: 999,
+          shadowColor: '#000',
+          shadowOpacity: 0.25,
+          shadowOffset: { width: 0, height: 4 },
+          shadowRadius: 8,
+        }}
+      >
+        <ActivityIndicator color={T.bg} size="small" />
+        <Text style={{ color: T.bg, fontSize: 12, fontWeight: '700' }}>
+          Syncing {state.current} of {state.total}…
         </Text>
       </View>
     </View>

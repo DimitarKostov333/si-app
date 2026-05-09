@@ -25,6 +25,7 @@ import { getAuditStep, setAuditStep, clearAuditStep } from '../lib/audit-progres
 import { T, alpha } from '../lib/tokens';
 import BrandMark from '../components/rep/BrandMark';
 import GradientButton from '../components/rep/GradientButton';
+import SyncStatus from '../components/rep/SyncStatus';
 
 function initials(email: string): string {
   if (!email) return '··';
@@ -53,6 +54,9 @@ export default function HomeScreen() {
   const [inProgressAudit, setInProgressAudit] = useState<{ id: number; started_at: string } | null>(null);
   const [userEmail, setUserEmail] = useState<string>('');
   const [initialRestoreDone, setInitialRestoreDone] = useState(false);
+  const [recentAudits, setRecentAudits] = useState<
+    Array<{ id: number; started_at: string; ended_at: string; duration_seconds: number; store_name: string; trade_channel: string | null }>
+  >([]);
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const lastCheckIn = useRef<number>(0);
@@ -127,6 +131,44 @@ export default function HomeScreen() {
         } finally {
           if (!cancelled) setInitialRestoreDone(true);
         }
+      })();
+      return () => { cancelled = true; };
+    }, [loadingStores, stores]),
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (loadingStores) return;
+      let cancelled = false;
+      (async () => {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user || cancelled) return;
+        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        const { data } = await supabase
+          .from('audits')
+          .select('id, store_id, started_at, ended_at, duration_seconds')
+          .eq('user_id', user.id)
+          .not('ended_at', 'is', null)
+          .gte('started_at', sevenDaysAgo)
+          .order('ended_at', { ascending: false })
+          .limit(10);
+        if (cancelled || !data) return;
+        const storeMap = new Map(stores.map((s) => [s.id, s]));
+        const rows = data.flatMap((row) => {
+          const store = storeMap.get(row.store_id);
+          if (!store) return [];
+          return [
+            {
+              id: row.id,
+              started_at: row.started_at,
+              ended_at: row.ended_at,
+              duration_seconds: row.duration_seconds ?? 0,
+              store_name: store.store_name,
+              trade_channel: store.trade_channel,
+            },
+          ];
+        });
+        setRecentAudits(rows);
       })();
       return () => { cancelled = true; };
     }, [loadingStores, stores]),
@@ -396,13 +438,14 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Clock chip (shift tracker) */}
-        {selected && (
+        {/* Status chips row */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
+          <SyncStatus />
+          {selected && (
           <TouchableOpacity
             onPress={handleClockToggle}
             disabled={clockBusy}
             style={{
-              alignSelf: 'flex-start',
               flexDirection: 'row',
               alignItems: 'center',
               gap: 6,
@@ -410,7 +453,6 @@ export default function HomeScreen() {
               paddingHorizontal: 12,
               paddingVertical: 6,
               borderRadius: 999,
-              marginBottom: 18,
               opacity: clockBusy ? 0.6 : 1,
             }}
           >
@@ -425,7 +467,8 @@ export default function HomeScreen() {
               </>
             )}
           </TouchableOpacity>
-        )}
+          )}
+        </View>
 
         {/* Picker / hero */}
         <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8, paddingLeft: 4 }}>
@@ -629,6 +672,80 @@ export default function HomeScreen() {
           >
             <ActivityIndicator color={T.cyan} size="small" />
             <Text style={{ color: T.cyan, fontSize: 12, flex: 1 }}>Capturing your location…</Text>
+          </View>
+        )}
+
+        {/* Recent visits */}
+        {recentAudits.length > 0 && (
+          <View style={{ marginTop: 28 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 8, paddingLeft: 4 }}>
+              <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600' }}>
+                Recent visits
+              </Text>
+              <Text style={{ fontSize: 11, color: T.dimmer }}>last 7 days</Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: T.card,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+                overflow: 'hidden',
+              }}
+            >
+              {recentAudits.map((row, i) => {
+                const date = new Date(row.ended_at);
+                const dayLabel = date.toLocaleDateString('en-ZA', { weekday: 'short', month: 'short', day: 'numeric' });
+                const timeLabel = date.toLocaleTimeString('en-ZA', { hour: 'numeric', minute: '2-digit' });
+                const durMin = Math.max(1, Math.round(row.duration_seconds / 60));
+                const badge = row.store_name.slice(0, 2).toUpperCase();
+                return (
+                  <View
+                    key={row.id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                      paddingHorizontal: 14,
+                      paddingVertical: 12,
+                      borderBottomWidth: i === recentAudits.length - 1 ? 0 : 1,
+                      borderBottomColor: T.line,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 10,
+                        backgroundColor: T.card2,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ color: T.dim, fontSize: 11, fontWeight: '700' }}>{badge}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text numberOfLines={1} style={{ color: T.ink, fontSize: 13.5, fontWeight: '600' }}>
+                        {row.store_name}
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: T.dim, fontSize: 11.5, marginTop: 2 }}>
+                        {dayLabel} · {timeLabel}
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        backgroundColor: alpha(T.cyan, 0.16),
+                        paddingHorizontal: 8,
+                        paddingVertical: 3,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Text style={{ color: T.cyan, fontSize: 10.5, fontWeight: '700' }}>{durMin}m</Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
           </View>
         )}
       </ScrollView>

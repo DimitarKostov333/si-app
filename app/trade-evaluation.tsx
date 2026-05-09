@@ -14,12 +14,11 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { enqueueDbInsert } from '../lib/offline-queue';
-import { endAudit } from '../lib/audits';
-import { formatDuration } from '../lib/time-entries';
-import { setAuditStep, clearAuditStep } from '../lib/audit-progress';
+import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { T, alpha } from '../lib/tokens';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
+import VoiceInputButton from '../components/rep/VoiceInputButton';
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -67,6 +66,35 @@ export default function TradeEvaluationScreen() {
   useEffect(() => {
     if (auditId) setAuditStep(Number(auditId), '/trade-evaluation').catch(() => {});
   }, [auditId]);
+
+  const draftRestored = useRef(false);
+  useEffect(() => {
+    if (!auditId || draftRestored.current) return;
+    draftRestored.current = true;
+    getFormDraft<{ summary: string }>(Number(auditId), '/trade-evaluation')
+      .then((d) => {
+        if (d?.summary) setSummary(d.summary);
+      })
+      .catch(() => {});
+  }, [auditId]);
+
+  useEffect(() => {
+    if (!auditId || !draftRestored.current || submitted) return;
+    const handle = setTimeout(() => {
+      if (!summary.trim()) {
+        clearFormDraft(Number(auditId), '/trade-evaluation').catch(() => {});
+      } else {
+        setFormDraft(Number(auditId), '/trade-evaluation', { summary }).catch(() => {});
+      }
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [auditId, summary, submitted]);
+
+  useEffect(() => {
+    if (auditId && submitted) {
+      clearFormDraft(Number(auditId), '/trade-evaluation').catch(() => {});
+    }
+  }, [auditId, submitted]);
 
   const handleSave = async () => {
     if (submitted) return;
@@ -120,13 +148,12 @@ export default function TradeEvaluationScreen() {
 
     setCompleting(true);
     try {
-      const durationSeconds = await endAudit(Number(auditId), auditStartedAt);
-      await clearAuditStep().catch(() => {});
-      Alert.alert('Audit complete', `Duration: ${formatDuration(durationSeconds)}.`, [
-        { text: 'OK', onPress: () => router.replace('/home') },
-      ]);
+      router.push({
+        pathname: '/audit-summary',
+        params: { storeId, storeName, auditId, auditStartedAt },
+      });
     } catch (e: any) {
-      Alert.alert('Error', e.message ?? 'Could not end the audit. Try again when online.');
+      Alert.alert('Error', e.message ?? 'Could not open summary.');
     } finally {
       setCompleting(false);
     }
@@ -196,7 +223,16 @@ export default function TradeEvaluationScreen() {
 
         {/* Summary */}
         <View style={{ marginBottom: 14 }}>
-          <FieldLabel>Summary</FieldLabel>
+          <FieldLabel
+            hint={
+              <VoiceInputButton
+                disabled={submitted || submitting}
+                onTranscript={(t) => setSummary((prev) => (prev ? `${prev} ${t}` : t))}
+              />
+            }
+          >
+            Summary
+          </FieldLabel>
           <TextInput
             value={summary}
             onChangeText={setSummary}
@@ -229,7 +265,7 @@ export default function TradeEvaluationScreen() {
           }}
         >
           <Text style={{ color: T.cyan, fontSize: 11.5, lineHeight: 16 }}>
-            Tap End audit to finalize this visit. Your manager sees it land in real time.
+            Tap Review &amp; submit to see a recap of this visit before submitting.
           </Text>
         </View>
       </ScrollView>
@@ -273,7 +309,7 @@ export default function TradeEvaluationScreen() {
           {completing ? (
             <ActivityIndicator color="#fff" size="small" />
           ) : (
-            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>End audit ✓</Text>
+            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>Review &amp; submit →</Text>
           )}
         </TouchableOpacity>
       </View>
