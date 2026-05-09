@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { endAudit } from '../lib/audits';
 import { formatDuration } from '../lib/time-entries';
-import { clearAuditStep } from '../lib/audit-progress';
+import { clearAuditStep, clearAllDrafts } from '../lib/audit-progress';
 import { T, alpha } from '../lib/tokens';
 import SecondaryButton from '../components/rep/SecondaryButton';
 
@@ -120,7 +120,10 @@ export default function AuditSummaryScreen() {
     setSubmitting(true);
     try {
       const durationSeconds = await endAudit(Number(auditId), auditStartedAt);
-      await clearAuditStep().catch(() => {});
+      await Promise.all([
+        clearAuditStep().catch(() => {}),
+        clearAllDrafts(Number(auditId)).catch(() => {}),
+      ]);
       Alert.alert('Visit submitted', `Duration: ${formatDuration(durationSeconds)}.`, [
         { text: 'OK', onPress: () => router.replace('/home') },
       ]);

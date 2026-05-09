@@ -24,6 +24,7 @@ import {
 import { supabase } from '../lib/supabase';
 import { enqueue, flushQueue } from '../lib/offline-queue';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
+import { digitsOnly, isValidQuantity, QUANTITY_MAX_DIGITS } from '../lib/validation';
 import Dropdown from '../components/Dropdown';
 import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
@@ -213,7 +214,14 @@ export default function OrdersScreen() {
     setSelectedPackSize('');
   };
 
-  const isFormComplete = !!(selectedBrand && selectedType && selectedArticle && selectedMeasure && selectedPackSize && quantity);
+  const isFormComplete = !!(
+    selectedBrand &&
+    selectedType &&
+    selectedArticle &&
+    selectedMeasure &&
+    selectedPackSize &&
+    isValidQuantity(quantity)
+  );
 
   const resetForm = () => {
     setSelectedBrand('');
@@ -390,10 +398,11 @@ export default function OrdersScreen() {
           <FieldLabel>Quantity</FieldLabel>
           <TextInput
             value={quantity}
-            onChangeText={setQuantity}
+            onChangeText={(t) => setQuantity(digitsOnly(t))}
             placeholder="Enter quantity…"
             placeholderTextColor={T.dimmer}
             keyboardType="numeric"
+            maxLength={QUANTITY_MAX_DIGITS}
             editable={!!selectedPackSize}
             style={{
               backgroundColor: T.card2,

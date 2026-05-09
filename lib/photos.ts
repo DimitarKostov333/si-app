@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Crypto from 'expo-crypto';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { supabase } from './supabase';
 
@@ -66,6 +67,30 @@ export function buildFolderName(storeName: string): string {
   const dateStr = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const safeName = (storeName ?? 'store').replace(/[^a-zA-Z0-9]/g, '_');
   return `${safeName}_${dateStr}`;
+}
+
+/**
+ * Generate a uuid-style filename for a captured photo. Used to prevent
+ * collisions when the same audit captures multiple photos in the same slot
+ * (replace flow) and to give each upload a stable identifier we can log.
+ */
+export function buildPhotoFilename(): string {
+  return `${Crypto.randomUUID()}.jpg`;
+}
+
+/**
+ * Delete a local file if it lives somewhere we can safely remove it from
+ * (cache / document directory). Anything outside our app's sandbox is left
+ * alone. Designed to clean up ImagePicker temp files after a successful
+ * remote upload so the device doesn't accumulate orphan photos.
+ */
+export async function cleanupLocalPhoto(uri: string | null | undefined): Promise<void> {
+  if (!uri || !uri.startsWith('file://')) return;
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // best effort — never block the user on a cleanup failure
+  }
 }
 
 export type PhotoContext =

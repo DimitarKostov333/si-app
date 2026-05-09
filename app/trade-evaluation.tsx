@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { enqueueDbInsert } from '../lib/offline-queue';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
+import { sanitizeText, NOTES_MAX } from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
@@ -115,7 +116,7 @@ export default function TradeEvaluationScreen() {
       user_id: user.id,
       store_id: Number(storeId),
       audit_id: auditId ? Number(auditId) : null,
-      summary: summary.trim(),
+      summary: sanitizeText(summary, NOTES_MAX),
     };
 
     try {
@@ -240,6 +241,7 @@ export default function TradeEvaluationScreen() {
             placeholder="Concerns or comments about what's happening inside the store…"
             placeholderTextColor={T.dimmer}
             editable={!submitted}
+            maxLength={NOTES_MAX}
             style={{
               backgroundColor: T.card2,
               borderRadius: 14,

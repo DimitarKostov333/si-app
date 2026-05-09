@@ -15,9 +15,10 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
-import { uploadPhoto, buildFolderName } from '../lib/photos';
+import { uploadPhoto, buildFolderName, buildPhotoFilename, cleanupLocalPhoto } from '../lib/photos';
 import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
+import { sanitizeText, NOTES_MAX } from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
@@ -244,6 +245,10 @@ export default function InStoreActivityScreen() {
     }
 
     const filledIndexes = photos.map((p, i) => (p ? i : -1)).filter((i) => i >= 0);
+    const remoteByIndex: (string | null)[] = [null, null, null, null];
+    for (const i of filledIndexes) {
+      remoteByIndex[i] = `${folderRef}/${buildPhotoFilename()}`;
+    }
 
     try {
       const totalUploads = filledIndexes.length;
@@ -254,7 +259,7 @@ export default function InStoreActivityScreen() {
         const path = await uploadPhoto(
           photos[i]!,
           'in-store-photos',
-          `${folderRef}/photo_${i + 1}.jpg`,
+          remoteByIndex[i]!,
           (f) => setProgress({ index: n + 1, total: totalUploads, fraction: f }),
         );
         photoPaths[i] = path;
@@ -268,10 +273,13 @@ export default function InStoreActivityScreen() {
         photo_2_path: photoPaths[1],
         photo_3_path: photoPaths[2],
         photo_4_path: photoPaths[3],
-        summary: summary || null,
+        summary: sanitizeText(summary, NOTES_MAX) || null,
       });
 
       if (error) throw new Error(error.message);
+
+      // Photos are durably uploaded; drop the local cache copies.
+      await Promise.all(filledIndexes.map((i) => cleanupLocalPhoto(photos[i])));
 
       Alert.alert('Saved', 'In-store activity captured successfully.');
       setSubmitted(true);
@@ -283,7 +291,7 @@ export default function InStoreActivityScreen() {
           photoSpecs.push({
             localPath: persisted,
             bucket: 'in-store-photos',
-            remotePath: `${folderRef}/photo_${i + 1}.jpg`,
+            remotePath: remoteByIndex[i]!,
             recordField: `photo_${i + 1}_path`,
           });
         }
@@ -298,9 +306,12 @@ export default function InStoreActivityScreen() {
             photo_2_path: null,
             photo_3_path: null,
             photo_4_path: null,
-            summary: summary || null,
+            summary: sanitizeText(summary, NOTES_MAX) || null,
           },
         });
+        // Original picker temps are no longer needed — they were copied into
+        // pending_photos/ by persistPhoto. The queue cleans those up on success.
+        await Promise.all(filledIndexes.map((i) => cleanupLocalPhoto(photos[i])));
         Alert.alert('Saved offline', 'Will upload when network is available.');
         setSubmitted(true);
       } catch (queueErr: any) {
@@ -416,6 +427,7 @@ export default function InStoreActivityScreen() {
             placeholder="What did you observe in-store? Highlights, blockers…"
             placeholderTextColor={T.dimmer}
             editable={!submitted}
+            maxLength={NOTES_MAX}
             style={{
               backgroundColor: T.card2,
               borderRadius: 14,

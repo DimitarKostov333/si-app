@@ -28,6 +28,12 @@ import {
   sessionHasMobileAccess,
 } from '../lib/roles';
 import { T, alpha } from '../lib/tokens';
+import {
+  EMAIL_MAX,
+  PASSWORD_MAX,
+  isValidEmail,
+  normalizeEmail,
+} from '../lib/validation';
 import BrandMark from './rep/BrandMark';
 import GradientButton from './rep/GradientButton';
 
@@ -57,7 +63,7 @@ export default function LoginScreen() {
 
   const onlineLogin = async () => {
     const { data: signedIn, error } = await supabase.auth.signInWithPassword({
-      email,
+      email: normalizeEmail(email),
       password,
     });
     if (error) {
@@ -77,7 +83,7 @@ export default function LoginScreen() {
   };
 
   const offlineLogin = async () => {
-    const ok = await verifyOfflineCredentials(email, password);
+    const ok = await verifyOfflineCredentials(normalizeEmail(email), password);
     if (!ok) {
       Alert.alert(
         'Offline sign-in failed',
@@ -107,6 +113,10 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!email || !password || loading) return;
+    if (!isValidEmail(email)) {
+      Alert.alert('Invalid email', 'Enter a valid work email address.');
+      return;
+    }
     setLoading(true);
     const ok = isOnline ? await onlineLogin() : await offlineLogin();
     setLoading(false);
@@ -222,6 +232,7 @@ export default function LoginScreen() {
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
+                maxLength={EMAIL_MAX}
                 returnKeyType="next"
                 onSubmitEditing={() => passwordRef.current?.focus()}
                 blurOnSubmit={false}
@@ -255,6 +266,7 @@ export default function LoginScreen() {
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry={!showPassword}
+                maxLength={PASSWORD_MAX}
                 returnKeyType="go"
                 onSubmitEditing={handleLogin}
               />

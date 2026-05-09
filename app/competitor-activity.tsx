@@ -15,9 +15,10 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
-import { uploadPhoto, buildFolderName } from '../lib/photos';
+import { uploadPhoto, buildFolderName, buildPhotoFilename, cleanupLocalPhoto } from '../lib/photos';
 import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
+import { sanitizeText, NOTES_MAX } from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
@@ -217,13 +218,16 @@ export default function CompetitorActivityScreen() {
       return;
     }
 
+    const remote1 = `${folderRef}/${buildPhotoFilename()}`;
+    const remote2 = `${folderRef}/${buildPhotoFilename()}`;
+
     try {
       setProgress({ index: 1, total: 2, fraction: 0 });
-      const photo1Path = await uploadPhoto(photo1, 'competitor-photos', `${folderRef}/photo_1.jpg`, (f) =>
+      const photo1Path = await uploadPhoto(photo1, 'competitor-photos', remote1, (f) =>
         setProgress({ index: 1, total: 2, fraction: f }),
       );
       setProgress({ index: 2, total: 2, fraction: 0 });
-      const photo2Path = await uploadPhoto(photo2, 'competitor-photos', `${folderRef}/photo_2.jpg`, (f) =>
+      const photo2Path = await uploadPhoto(photo2, 'competitor-photos', remote2, (f) =>
         setProgress({ index: 2, total: 2, fraction: f }),
       );
 
@@ -233,10 +237,13 @@ export default function CompetitorActivityScreen() {
         audit_id: auditId ? Number(auditId) : null,
         photo_1_path: photo1Path,
         photo_2_path: photo2Path,
-        notes: notes || null,
+        notes: sanitizeText(notes, NOTES_MAX) || null,
       });
 
       if (error) throw new Error(error.message);
+
+      // Photos are durably on the server; drop the local cache copies.
+      await Promise.all([cleanupLocalPhoto(photo1), cleanupLocalPhoto(photo2)]);
 
       Alert.alert('Saved', 'Competitor activity captured successfully.');
       setSubmitted(true);
@@ -247,16 +254,19 @@ export default function CompetitorActivityScreen() {
         await enqueuePhotoSubmission({
           table: 'competitor_activity',
           photos: [
-            { localPath: persisted1, bucket: 'competitor-photos', remotePath: `${folderRef}/photo_1.jpg`, recordField: 'photo_1_path' },
-            { localPath: persisted2, bucket: 'competitor-photos', remotePath: `${folderRef}/photo_2.jpg`, recordField: 'photo_2_path' },
+            { localPath: persisted1, bucket: 'competitor-photos', remotePath: remote1, recordField: 'photo_1_path' },
+            { localPath: persisted2, bucket: 'competitor-photos', remotePath: remote2, recordField: 'photo_2_path' },
           ],
           recordTemplate: {
             user_id: user.id,
             store_id: Number(storeId),
             audit_id: auditId ? Number(auditId) : null,
-            notes: notes || null,
+            notes: sanitizeText(notes, NOTES_MAX) || null,
           },
         });
+        // The originals were copied into pending_photos by persistPhoto(); the
+        // queue will delete those on success. Drop the picker temps now.
+        await Promise.all([cleanupLocalPhoto(photo1), cleanupLocalPhoto(photo2)]);
         Alert.alert('Saved offline', 'Will upload when network is available.');
         setSubmitted(true);
       } catch (queueErr: any) {
@@ -370,6 +380,7 @@ export default function CompetitorActivityScreen() {
             placeholder="What did you see? Pricing, promotions, new SKUs…"
             placeholderTextColor={T.dimmer}
             editable={!submitted}
+            maxLength={NOTES_MAX}
             style={{
               backgroundColor: T.card2,
               borderRadius: 14,
