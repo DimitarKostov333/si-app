@@ -1,7 +1,7 @@
 import "../global.css";
 import { useEffect, useState, useRef } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
-import { Platform, View } from 'react-native';
+import { Alert, Platform, View } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { supabase } from '../lib/supabase';
 import { startQueueListener, flushQueue } from '../lib/offline-queue';
@@ -9,6 +9,7 @@ import { initSentry, ErrorBoundary } from '../lib/sentry';
 import { cacheSession } from '../lib/offline-auth';
 import { reportAppVersion } from '../lib/version-report';
 import { recordAppLogin, recordAppLogout } from '../lib/app-events';
+import { sessionHasMobileAccess, MOBILE_ACCESS_DENIED } from '../lib/roles';
 import { hasCompletedOnboarding } from '../lib/onboarding';
 import UpdateGate from '../components/UpdateGate';
 import UploadIndicator from '../components/UploadIndicator';
@@ -52,6 +53,19 @@ export default function RootLayout() {
         lastUserIdRef.current = null;
       } else if (session?.user?.id) {
         lastUserIdRef.current = session.user.id;
+      }
+
+      // Defence-in-depth: if a session arrives (initial restore, refresh, etc.)
+      // belonging to an account that is no longer allowed in the mobile app,
+      // sign them straight out so they cannot reach an authed route.
+      if (session && !sessionHasMobileAccess(session)) {
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // ignore — local-only signOut still clears the in-memory session
+        }
+        Alert.alert('Access denied', MOBILE_ACCESS_DENIED);
+        return;
       }
 
       if (session) {

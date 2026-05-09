@@ -15,11 +15,16 @@ import { supabase } from '../lib/supabase';
 import {
   cacheCredentials,
   cacheSession,
+  clearCachedCredentials,
   getCachedEmail,
   hasCachedCredentials,
   restoreCachedSession,
   verifyOfflineCredentials,
 } from '../lib/offline-auth';
+import {
+  MOBILE_ACCESS_DENIED,
+  sessionHasMobileAccess,
+} from '../lib/roles';
 import AnimatedButton from './AnimatedButton';
 
 export default function LoginScreen() {
@@ -43,9 +48,21 @@ export default function LoginScreen() {
   }, []);
 
   const onlineLogin = async () => {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data: signedIn, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
     if (error) {
       Alert.alert('Error', error.message);
+      return false;
+    }
+    // Reject anyone whose role does not allow the mobile app. Sign them out,
+    // do not cache their credentials, do not cache their session — they
+    // should not be able to come back via offline mode either.
+    if (!sessionHasMobileAccess(signedIn.session)) {
+      await supabase.auth.signOut();
+      await clearCachedCredentials();
+      Alert.alert('Access denied', MOBILE_ACCESS_DENIED);
       return false;
     }
     await cacheCredentials(email, password);
@@ -71,6 +88,15 @@ export default function LoginScreen() {
         'Offline sign-in failed',
         'No saved session is available. Connect to the internet to sign in.'
       );
+      return false;
+    }
+    // Pull the restored session and re-verify the role; revokes for
+    // demoted accounts also require online to refresh.
+    const { data } = await supabase.auth.getSession();
+    if (!sessionHasMobileAccess(data.session)) {
+      await supabase.auth.signOut();
+      await clearCachedCredentials();
+      Alert.alert('Access denied', MOBILE_ACCESS_DENIED);
       return false;
     }
     return true;
