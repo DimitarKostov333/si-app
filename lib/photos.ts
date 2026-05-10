@@ -2,9 +2,13 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { supabase } from './supabase';
+import { log } from './log';
 
 const MAX_WIDTH = 1024;
 const JPEG_QUALITY = 0.6;
+
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
+const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
 export async function resizePhoto(uri: string): Promise<string> {
   const result = await manipulateAsync(
@@ -15,13 +19,9 @@ export async function resizePhoto(uri: string): Promise<string> {
   return result.uri;
 }
 
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
+// Stream the file from disk straight to Supabase Storage via the native
+// upload path — keeps memory bounded regardless of file size, which matters
+// when several photo_submissions flush concurrently.
 export async function uploadFile(
   uri: string,
   bucket: string,
@@ -29,27 +29,40 @@ export async function uploadFile(
   onProgress?: (fraction: number) => void
 ): Promise<string> {
   if (onProgress) onProgress(0);
+  log('upload.start', { bucket, filePath });
 
-  if (__DEV__) {
-    const { data: sessionData } = await supabase.auth.getSession();
-    console.log('[upload] session present?', !!sessionData.session, 'user:', sessionData.session?.user?.id ?? 'none');
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    log('upload.fail', { bucket, filePath, reason: 'no_access_token' });
+    throw new Error('Upload failed: not authenticated');
   }
 
-  const base64 = await FileSystem.readAsStringAsync(uri, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-  const bytes = base64ToBytes(base64);
-
-  const { error } = await supabase.storage
-    .from(bucket)
-    .upload(filePath, bytes, {
-      contentType: 'image/jpeg',
-      upsert: true,
+  const url = `${SUPABASE_URL}/storage/v1/object/${bucket}/${filePath}`;
+  let result;
+  try {
+    result = await FileSystem.uploadAsync(url, uri, {
+      httpMethod: 'POST',
+      uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        apikey: SUPABASE_ANON_KEY,
+        'Content-Type': 'image/jpeg',
+        'x-upsert': 'true',
+      },
     });
+  } catch (e: any) {
+    log('upload.fail', { bucket, filePath, reason: 'exception', error: e?.message });
+    throw e;
+  }
 
-  if (error) throw new Error(`Upload failed: ${error.message}`);
+  if (result.status < 200 || result.status >= 300) {
+    log('upload.fail', { bucket, filePath, status: result.status, body: result.body?.slice(0, 200) });
+    throw new Error(`Upload failed (${result.status}): ${result.body?.slice(0, 200) ?? 'no body'}`);
+  }
 
   if (onProgress) onProgress(1);
+  log('upload.ok', { bucket, filePath });
   const { data } = supabase.storage.from(bucket).getPublicUrl(filePath);
   return data.publicUrl;
 }

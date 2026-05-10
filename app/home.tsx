@@ -21,6 +21,18 @@ import {
 } from '../lib/time-entries';
 import { startAudit } from '../lib/audits';
 import { getAuditStep, setAuditStep, clearAuditStep } from '../lib/audit-progress';
+import { clearCachedCredentials } from '../lib/offline-auth';
+import { getCurrentUser } from '../lib/auth';
+import {
+  enqueue,
+  getQueueSnapshot,
+  findQueuedCheckInToday,
+  findQueuedActiveAudit,
+} from '../lib/offline-queue';
+import { getProgressSnapshot } from '../lib/audit-progress';
+import { getAllMappingsRaw } from '../lib/temp-id-map';
+import { getFailures, clearFailures, FailureRecord } from '../lib/failures';
+import { log } from '../lib/log';
 import { T, alpha } from '../lib/tokens';
 import BrandMark from '../components/rep/BrandMark';
 import GradientButton from '../components/rep/GradientButton';
@@ -56,11 +68,9 @@ export default function HomeScreen() {
   const [recentAudits, setRecentAudits] = useState<
     Array<{ id: number; started_at: string; ended_at: string; duration_seconds: number; store_name: string; trade_channel: string | null }>
   >([]);
+  const [failures, setFailures] = useState<FailureRecord[]>([]);
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const lastCheckIn = useRef<number>(0);
-  const COOLDOWN_MS = 5 * 60 * 1000;
-
   useEffect(() => {
     getStores()
       .then(setStores)
@@ -70,7 +80,7 @@ export default function HomeScreen() {
 
   useEffect(() => {
     getOpenEntry().then(setOpenEntry).catch(() => {});
-    supabase.auth.getUser().then(({ data }) => setUserEmail(data.user?.email ?? ''));
+    getCurrentUser().then((u) => setUserEmail(u?.email ?? ''));
   }, []);
 
   useFocusEffect(
@@ -79,54 +89,103 @@ export default function HomeScreen() {
       let cancelled = false;
       (async () => {
         try {
-          const { data: { user } } = await supabase.auth.getUser();
+          const user = await getCurrentUser();
           if (!user || cancelled) return;
           const todayStart = new Date();
           todayStart.setHours(0, 0, 0, 0);
 
-          const { data: checkIn } = await supabase
-            .from('check_ins')
-            .select('id, store_id, latitude, longitude, checked_in_at')
-            .eq('user_id', user.id)
-            .gte('checked_in_at', todayStart.toISOString())
-            .order('checked_in_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
+          // Server lookup for today's check-in. Tolerate offline failure —
+          // we fall back to the queue.
+          let checkIn: {
+            id: number | null;
+            store_id: number;
+            latitude: number | null;
+            longitude: number | null;
+            checked_in_at: string;
+          } | null = null;
+          try {
+            const r = await supabase
+              .from('check_ins')
+              .select('id, store_id, latitude, longitude, checked_in_at')
+              .eq('user_id', user.id)
+              .gte('checked_in_at', todayStart.toISOString())
+              .order('checked_in_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (r.data) checkIn = r.data as unknown as typeof checkIn;
+          } catch {
+            // offline — fall through to queue
+          }
+
+          if (!checkIn) {
+            const queued = await findQueuedCheckInToday().catch(() => null);
+            if (queued && queued.storeId !== null) {
+              checkIn = {
+                id: null, // signals offline-pending; handleCheckOut blocks undo
+                store_id: queued.storeId,
+                latitude: queued.latitude,
+                longitude: queued.longitude,
+                checked_in_at: queued.checkedInAt,
+              };
+            }
+          }
 
           if (cancelled || !checkIn) return;
-          const store = stores.find((s) => s.id === checkIn.store_id);
+          const store = stores.find((s) => s.id === checkIn!.store_id);
           if (!store) return;
 
-          const { data: completedAudit } = await supabase
-            .from('audits')
-            .select('id')
-            .eq('user_id', user.id)
-            .eq('store_id', checkIn.store_id)
-            .not('ended_at', 'is', null)
-            .gte('started_at', checkIn.checked_in_at)
-            .limit(1)
-            .maybeSingle();
+          let completedAudit: { id: number } | null = null;
+          let openAudit: { id: number; started_at: string } | null = null;
+          try {
+            const r = await supabase
+              .from('audits')
+              .select('id')
+              .eq('user_id', user.id)
+              .eq('store_id', checkIn.store_id)
+              .not('ended_at', 'is', null)
+              .gte('started_at', checkIn.checked_in_at)
+              .limit(1)
+              .maybeSingle();
+            completedAudit = r.data ?? null;
+          } catch {}
 
-          const { data: openAudit } = await supabase
-            .from('audits')
-            .select('id, started_at')
-            .eq('user_id', user.id)
-            .eq('store_id', checkIn.store_id)
-            .is('ended_at', null)
-            .gte('started_at', checkIn.checked_in_at)
-            .order('started_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
+          try {
+            const r = await supabase
+              .from('audits')
+              .select('id, started_at')
+              .eq('user_id', user.id)
+              .eq('store_id', checkIn.store_id)
+              .is('ended_at', null)
+              .gte('started_at', checkIn.checked_in_at)
+              .order('started_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            openAudit = r.data ?? null;
+          } catch {}
+
+          // If server has neither a completed nor open audit, the audit may
+          // still be queued offline. Surface it as in-progress with the
+          // temp id so "Resume audit" works after an offline kill+launch.
+          if (!completedAudit && !openAudit) {
+            const queuedAudit = await findQueuedActiveAudit(checkIn.store_id).catch(() => null);
+            if (queuedAudit) {
+              openAudit = { id: queuedAudit.localAuditId, started_at: queuedAudit.startedAt };
+            }
+          }
 
           if (cancelled) return;
           setSelected(store);
           setSearch(store.store_name);
-          setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
+          if (checkIn.latitude !== null && checkIn.longitude !== null) {
+            setCoords({ latitude: checkIn.latitude, longitude: checkIn.longitude });
+          }
           setCheckedIn(true);
-          setCheckInId(checkIn.id);
+          // Server-sourced check_ins.id is a real bigint; queue-sourced is
+          // unknown so use a negative sentinel to keep handleCheckOut safe.
+          setCheckInId(checkIn.id ?? -Date.now());
           setCheckedInStores((prev) => new Set(prev).add(store.id));
           setAuditCompleted(!!completedAudit);
-          setInProgressAudit(openAudit ? { id: openAudit.id, started_at: openAudit.started_at } : null);
+          setInProgressAudit(openAudit);
         } finally {
           if (!cancelled) setInitialRestoreDone(true);
         }
@@ -137,10 +196,24 @@ export default function HomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      let cancelled = false;
+      getFailures()
+        .then((f) => {
+          if (!cancelled) setFailures(f);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, []),
+  );
+
+  useFocusEffect(
+    useCallback(() => {
       if (loadingStores) return;
       let cancelled = false;
       (async () => {
-        const { data: { user } } = await supabase.auth.getUser();
+        const user = await getCurrentUser();
         if (!user || cancelled) return;
         const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
         const { data } = await supabase
@@ -194,12 +267,61 @@ export default function HomeScreen() {
     }
   };
 
-  const handleLogout = () => {
-    Alert.alert('Sign out', 'Are you sure you want to sign out?', [
+  const handleViewFailures = () => {
+    if (failures.length === 0) return;
+    const lines = failures
+      .slice(-10) // last 10 in alert; if there are more they're capped at 50 in the log
+      .map((f, i) => `${i + 1}. ${f.summary}\n   ${new Date(f.at).toLocaleString()} · ${f.reason.slice(0, 80)}`)
+      .join('\n\n');
+    Alert.alert(
+      `${failures.length} sync ${failures.length === 1 ? 'issue' : 'issues'}`,
+      `These captures could not be sent to the server after multiple retries:\n\n${lines}\n\nCheck connectivity and try again. If they keep failing, re-capture on the dashboard.`,
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: 'Dismiss all',
+          style: 'destructive',
+          onPress: async () => {
+            await clearFailures();
+            setFailures([]);
+          },
+        },
+      ],
+    );
+  };
+
+  const handleDebugDump = async () => {
+    try {
+      const [queue, progress, mappings, sessionRes] = await Promise.all([
+        getQueueSnapshot().catch((e) => ({ error: String(e) })),
+        getProgressSnapshot().catch((e) => ({ error: String(e) })),
+        getAllMappingsRaw().catch((e) => ({ error: String(e) })),
+        supabase.auth.getSession().catch((e) => ({ error: String(e) })),
+      ]);
+      const session = (sessionRes as any)?.data?.session;
+      log('debug.dump', {
+        queue,
+        progress,
+        tempIdMap: mappings,
+        session: session
+          ? {
+              user_id: session.user?.id ?? null,
+              email: session.user?.email ?? null,
+              expires_at: session.expires_at ?? null,
+            }
+          : null,
+      });
+      Alert.alert('Debug dump', 'State snapshot written to logcat under tag [SI] debug.dump');
+    } catch (e: any) {
+      Alert.alert('Debug dump error', e?.message ?? String(e));
+    }
+  };
+
+  const handleAccountMenu = () => {
+    Alert.alert('Account', undefined, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Sign out',
-        style: 'destructive',
         onPress: async () => {
           try {
             const { error } = await supabase.auth.signOut();
@@ -207,6 +329,32 @@ export default function HomeScreen() {
           } catch {
             await supabase.auth.signOut({ scope: 'local' });
           }
+        },
+      },
+      {
+        text: 'Forget this device',
+        style: 'destructive',
+        onPress: () => {
+          Alert.alert(
+            'Forget this device?',
+            'This removes the offline login + biometric for this account on this phone. You will need to re-enter your password next time.',
+            [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Forget',
+                style: 'destructive',
+                onPress: async () => {
+                  await clearCachedCredentials();
+                  try {
+                    const { error } = await supabase.auth.signOut();
+                    if (error) throw error;
+                  } catch {
+                    await supabase.auth.signOut({ scope: 'local' });
+                  }
+                },
+              },
+            ],
+          );
         },
       },
     ]);
@@ -232,14 +380,6 @@ export default function HomeScreen() {
         return;
       }
 
-      const now = Date.now();
-      if (now - lastCheckIn.current < COOLDOWN_MS) {
-        const remaining = Math.ceil((COOLDOWN_MS - (now - lastCheckIn.current)) / 60000);
-        Alert.alert('Please wait', `You can clock in again in ${remaining} minute${remaining === 1 ? '' : 's'}.`);
-        setLoading(false);
-        return;
-      }
-
       if (checkedInStores.has(store.id)) {
         Alert.alert('Already clocked in', 'You have already clocked in to this store today.');
         setLoading(false);
@@ -260,7 +400,7 @@ export default function HomeScreen() {
       }
       setCoords(location.coords);
 
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = await getCurrentUser();
       if (!user) {
         Alert.alert('Error', 'Not authenticated.');
         setLoading(false);
@@ -269,38 +409,48 @@ export default function HomeScreen() {
 
       const todayStart = new Date();
       todayStart.setHours(0, 0, 0, 0);
-      const { data: existing } = await supabase
-        .from('check_ins')
-        .select('id')
-        .eq('user_id', user.id)
-        .eq('store_id', store.id)
-        .gte('checked_in_at', todayStart.toISOString())
-        .limit(1);
-
-      if (existing && existing.length > 0) {
-        setCheckedInStores((prev) => new Set(prev).add(store.id));
-        Alert.alert('Already clocked in', 'You have already clocked in to this store today.');
-        setLoading(false);
-        return;
+      try {
+        const { data: existing } = await supabase
+          .from('check_ins')
+          .select('id')
+          .eq('user_id', user.id)
+          .eq('store_id', store.id)
+          .gte('checked_in_at', todayStart.toISOString())
+          .limit(1);
+        if (existing && existing.length > 0) {
+          setCheckedInStores((prev) => new Set(prev).add(store.id));
+          Alert.alert('Already clocked in', 'You have already clocked in to this store today.');
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Offline / network error on the dedup check — fall through and queue.
       }
 
-      const { data: inserted, error: insertError } = await supabase
-        .from('check_ins')
-        .insert({
-          user_id: user.id,
-          store_id: store.id,
-          latitude: location.coords.latitude,
-          longitude: location.coords.longitude,
-        })
-        .select('id')
-        .single();
-      if (insertError) {
-        Alert.alert('Error', insertError.message);
-      } else {
-        lastCheckIn.current = now;
+      const checkInRow = {
+        user_id: user.id,
+        store_id: store.id,
+        latitude: location.coords.latitude,
+        longitude: location.coords.longitude,
+      };
+
+      try {
+        const { data: inserted, error: insertError } = await supabase
+          .from('check_ins')
+          .insert(checkInRow)
+          .select('id')
+          .single();
+        if (insertError) throw new Error(insertError.message);
         setCheckedInStores((prev) => new Set(prev).add(store.id));
         setCheckedIn(true);
         setCheckInId(inserted?.id ?? null);
+      } catch {
+        await enqueue('check_ins', checkInRow);
+        setCheckedInStores((prev) => new Set(prev).add(store.id));
+        setCheckedIn(true);
+        // Negative sentinel: marks an offline check-in. handleCheckOut will
+        // refuse to undo because the row hasn't landed server-side yet.
+        setCheckInId(-Date.now());
       }
     } catch (e: any) {
       Alert.alert('Error', e.message ?? 'Something went wrong');
@@ -311,6 +461,13 @@ export default function HomeScreen() {
 
   const handleCheckOut = async () => {
     if (!selected) return;
+    if (checkInId !== null && checkInId < 0) {
+      Alert.alert(
+        'Offline check-in pending',
+        'This check-in has not synced yet. Reconnect and wait for sync before undoing it.',
+      );
+      return;
+    }
     setCheckingOut(true);
     try {
       if (checkInId !== null) {
@@ -325,7 +482,6 @@ export default function HomeScreen() {
         next.delete(selected.id);
         return next;
       });
-      lastCheckIn.current = 0;
       setCheckInId(null);
       setCheckedIn(false);
       setCoords(null);
@@ -422,7 +578,9 @@ export default function HomeScreen() {
             </Text>
           </View>
           <TouchableOpacity
-            onPress={handleLogout}
+            onPress={handleAccountMenu}
+            onLongPress={handleDebugDump}
+            delayLongPress={600}
             hitSlop={12}
             style={{
               width: 38,
@@ -440,6 +598,28 @@ export default function HomeScreen() {
         {/* Status chips row */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
           <SyncStatus />
+          {failures.length > 0 && (
+            <TouchableOpacity
+              onPress={handleViewFailures}
+              activeOpacity={0.85}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                backgroundColor: alpha(T.red, 0.18),
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: alpha(T.red, 0.4),
+              }}
+            >
+              <Text style={{ color: T.red, fontSize: 12 }}>⚠</Text>
+              <Text style={{ color: T.red, fontSize: 11, fontWeight: '700' }}>
+                {failures.length} sync {failures.length === 1 ? 'issue' : 'issues'} — tap
+              </Text>
+            </TouchableOpacity>
+          )}
           {selected && (
           <TouchableOpacity
             onPress={handleClockToggle}

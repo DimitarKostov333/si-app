@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import { atomicWriteString, readStringWithRecovery } from './atomic-fs';
 
 const FILE_PATH = FileSystem.documentDirectory ? FileSystem.documentDirectory + 'audit_progress.json' : null;
 const DRAFTS_PATH = FileSystem.documentDirectory ? FileSystem.documentDirectory + 'audit_drafts.json' : null;
@@ -14,9 +15,8 @@ type DraftStore = {
 async function read(): Promise<Progress | null> {
   if (!FILE_PATH) return null;
   try {
-    const info = await FileSystem.getInfoAsync(FILE_PATH);
-    if (!info.exists) return null;
-    const raw = await FileSystem.readAsStringAsync(FILE_PATH);
+    const raw = await readStringWithRecovery(FILE_PATH);
+    if (raw === null) return null;
     return JSON.parse(raw);
   } catch {
     return null;
@@ -27,11 +27,11 @@ async function write(p: Progress | null): Promise<void> {
   if (!FILE_PATH) return;
   try {
     if (!p) {
-      const info = await FileSystem.getInfoAsync(FILE_PATH);
-      if (info.exists) await FileSystem.deleteAsync(FILE_PATH, { idempotent: true });
+      await FileSystem.deleteAsync(FILE_PATH, { idempotent: true });
+      await FileSystem.deleteAsync(FILE_PATH + '.tmp', { idempotent: true });
       return;
     }
-    await FileSystem.writeAsStringAsync(FILE_PATH, JSON.stringify(p));
+    await atomicWriteString(FILE_PATH, JSON.stringify(p));
   } catch {}
 }
 
@@ -52,9 +52,8 @@ export async function clearAuditStep(): Promise<void> {
 async function readDrafts(): Promise<DraftStore> {
   if (!DRAFTS_PATH) return {};
   try {
-    const info = await FileSystem.getInfoAsync(DRAFTS_PATH);
-    if (!info.exists) return {};
-    const raw = await FileSystem.readAsStringAsync(DRAFTS_PATH);
+    const raw = await readStringWithRecovery(DRAFTS_PATH);
+    if (raw === null) return {};
     return JSON.parse(raw) as DraftStore;
   } catch {
     return {};
@@ -64,7 +63,7 @@ async function readDrafts(): Promise<DraftStore> {
 async function writeDrafts(store: DraftStore): Promise<void> {
   if (!DRAFTS_PATH) return;
   try {
-    await FileSystem.writeAsStringAsync(DRAFTS_PATH, JSON.stringify(store));
+    await atomicWriteString(DRAFTS_PATH, JSON.stringify(store));
   } catch {}
 }
 
@@ -97,4 +96,10 @@ export async function clearAllDrafts(auditId: number): Promise<void> {
   if (!store[key]) return;
   delete store[key];
   await writeDrafts(store);
+}
+
+// Snapshot of every persisted draft and the last step, for diagnostics.
+export async function getProgressSnapshot(): Promise<{ progress: Progress | null; drafts: DraftStore }> {
+  const [progress, drafts] = await Promise.all([read(), readDrafts()]);
+  return { progress, drafts };
 }

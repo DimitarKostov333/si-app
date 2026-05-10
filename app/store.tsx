@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,9 +11,9 @@ import {
   Animated,
   Easing,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import DateTimePicker from '@react-native-community/datetimepicker';
+import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { getProducts, Product } from '../lib/products';
 import {
   uniqueBrands,
@@ -24,13 +24,32 @@ import {
   findProduct,
 } from '../lib/product-cascade';
 import { supabase } from '../lib/supabase';
-import { enqueue, flushQueue } from '../lib/offline-queue';
+import { enqueue, flushQueue, getQueuedRowsForAuditWithIds, removeQueueItemById } from '../lib/offline-queue';
+import { getRealAuditId } from '../lib/temp-id-map';
+import { getCurrentUser } from '../lib/auth';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { digitsOnly, isValidQuantity, QUANTITY_MAX_DIGITS } from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
 import Dropdown from '../components/Dropdown';
 import FieldLabel from '../components/rep/FieldLabel';
 import BarcodeScannerModal from '../components/rep/BarcodeScannerModal';
+
+type StockRow = {
+  id: string;
+  brand: string;
+  type: string;
+  article: string;
+  measure: string;
+  packSize: string;
+  quantity: string;
+  unit: 'shrinks' | 'cases';
+  priceUpdated: boolean;
+  expiryDate: string | null;
+};
+
+function newLocalId(): string {
+  return `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+}
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -101,6 +120,76 @@ export default function StoreScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [rows, setRows] = useState<StockRow[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  type CapturedRow = {
+    __source: 'queue' | 'server';
+    __id: string; // queue id (string uuid-ish) or server pk (string from bigint)
+    brand?: string;
+    type?: string;
+    article_description?: string;
+    measure?: string;
+    pack_size?: number;
+    quantity?: number;
+    unit?: string;
+    price_updated?: boolean;
+    expiry_date?: string | null;
+  };
+  const [pendingSubmitted, setPendingSubmitted] = useState<CapturedRow[]>([]);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Reloads the submitted rows whenever we return to this screen so the rep
+  // can see what's already captured for this audit. Combines two sources:
+  // (a) the offline queue (pre-flush captures) and
+  // (b) the server (post-flush). Either may be empty depending on connectivity.
+  const reloadCaptured = useCallback(async () => {
+    if (!auditId) return;
+    const tempOrReal = Number(auditId);
+    const real = (await getRealAuditId(tempOrReal).catch(() => null)) ?? tempOrReal;
+    const queuedWithIds = await getQueuedRowsForAuditWithIds<Omit<CapturedRow, '__source' | '__id'>>(
+      'stock_on_hand',
+      tempOrReal,
+    ).catch(() => [] as Array<{ queueId: string; data: Omit<CapturedRow, '__source' | '__id'> }>);
+    const queued: CapturedRow[] = queuedWithIds.map((q) => ({
+      __source: 'queue',
+      __id: q.queueId,
+      ...q.data,
+    }));
+    let server: CapturedRow[] = [];
+    try {
+      const { data } = await supabase
+        .from('stock_on_hand')
+        .select('id, brand, type, article_description, measure, pack_size, quantity, unit, price_updated, expiry_date')
+        .eq('audit_id', real)
+        .order('created_at', { ascending: true });
+      server = (data ?? []).map((row: any) => ({
+        __source: 'server',
+        __id: String(row.id),
+        brand: row.brand,
+        type: row.type,
+        article_description: row.article_description,
+        measure: row.measure,
+        pack_size: row.pack_size,
+        quantity: row.quantity,
+        unit: row.unit,
+        price_updated: row.price_updated,
+        expiry_date: row.expiry_date,
+      }));
+    } catch {
+      // offline / network failure — show only the queued side
+    }
+    setPendingSubmitted([...server, ...queued]);
+  }, [auditId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      reloadCaptured().catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [reloadCaptured, refreshTick]),
+  );
 
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -127,42 +216,34 @@ export default function StoreScreen() {
     if (auditId) setAuditStep(Number(auditId), '/store').catch(() => {});
   }, [auditId]);
 
-  // Restore the most recent in-progress draft (if any) on mount.
   const draftRestored = useRef(false);
   useEffect(() => {
     if (!auditId || draftRestored.current) return;
     draftRestored.current = true;
-    getFormDraft<{
-      brand: string;
-      type: string;
-      article: string;
-      measure: string;
-      packSize: string;
-      quantity: string;
-      unit: 'shrinks' | 'cases';
-      priceUpdated: boolean;
-      expiryDate: string | null;
-    }>(Number(auditId), '/store')
+    getFormDraft<any>(Number(auditId), '/store')
       .then((d) => {
         if (!d) return;
-        if (d.brand) setSelectedBrand(d.brand);
-        if (d.type) setSelectedType(d.type);
-        if (d.article) setSelectedArticle(d.article);
-        if (d.measure) setSelectedMeasure(d.measure);
-        if (d.packSize) setSelectedPackSize(d.packSize);
-        if (d.quantity) setQuantity(d.quantity);
-        if (d.unit) setUnit(d.unit);
-        if (typeof d.priceUpdated === 'boolean') setPriceUpdated(d.priceUpdated);
-        if (d.expiryDate) setExpiryDate(new Date(d.expiryDate));
+        // New shape: { composer, rows }. Legacy: composer fields at the root.
+        const composer = d.composer ?? d;
+        const savedRows: StockRow[] = Array.isArray(d.rows) ? d.rows : [];
+        if (composer.brand) setSelectedBrand(composer.brand);
+        if (composer.type) setSelectedType(composer.type);
+        if (composer.article) setSelectedArticle(composer.article);
+        if (composer.measure) setSelectedMeasure(composer.measure);
+        if (composer.packSize) setSelectedPackSize(composer.packSize);
+        if (composer.quantity) setQuantity(composer.quantity);
+        if (composer.unit) setUnit(composer.unit);
+        if (typeof composer.priceUpdated === 'boolean') setPriceUpdated(composer.priceUpdated);
+        if (composer.expiryDate) setExpiryDate(new Date(composer.expiryDate));
+        if (savedRows.length) setRows(savedRows);
       })
       .catch(() => {});
   }, [auditId]);
 
-  // Debounced auto-save on field changes.
   useEffect(() => {
     if (!auditId || !draftRestored.current) return;
     const handle = setTimeout(() => {
-      const isEmpty =
+      const composerEmpty =
         !selectedBrand &&
         !selectedType &&
         !selectedArticle &&
@@ -172,24 +253,27 @@ export default function StoreScreen() {
         unit === 'shrinks' &&
         !priceUpdated &&
         !expiryDate;
-      if (isEmpty) {
+      if (composerEmpty && rows.length === 0) {
         clearFormDraft(Number(auditId), '/store').catch(() => {});
       } else {
         setFormDraft(Number(auditId), '/store', {
-          brand: selectedBrand,
-          type: selectedType,
-          article: selectedArticle,
-          measure: selectedMeasure,
-          packSize: selectedPackSize,
-          quantity,
-          unit,
-          priceUpdated,
-          expiryDate: expiryDate ? expiryDate.toISOString() : null,
+          composer: {
+            brand: selectedBrand,
+            type: selectedType,
+            article: selectedArticle,
+            measure: selectedMeasure,
+            packSize: selectedPackSize,
+            quantity,
+            unit,
+            priceUpdated,
+            expiryDate: expiryDate ? expiryDate.toISOString() : null,
+          },
+          rows,
         }).catch(() => {});
       }
     }, 500);
     return () => clearTimeout(handle);
-  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, priceUpdated, expiryDate]);
+  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, priceUpdated, expiryDate, rows]);
 
   useEffect(() => {
     getProducts()
@@ -239,63 +323,16 @@ export default function StoreScreen() {
     isValidQuantity(quantity)
   );
 
-  const submitStock = async (): Promise<boolean> => {
-    const selectedProduct = findProduct(
-      products,
-      selectedBrand,
-      selectedType,
-      selectedArticle,
-      selectedMeasure,
-      selectedPackSize,
-    );
-
-    if (!selectedProduct) {
-      Alert.alert('Error', 'Could not find matching product.');
-      return false;
-    }
-
-    setSubmitting(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      Alert.alert('Error', 'Not authenticated.');
-      setSubmitting(false);
-      return false;
-    }
-
-    const record = {
-      user_id: user.id,
-      store_id: Number(storeId),
-      audit_id: auditId ? Number(auditId) : null,
-      product_id: selectedProduct.id,
-      brand: selectedBrand,
-      type: selectedType,
-      article_description: selectedArticle,
-      measure: selectedMeasure,
-      pack_size: Number(selectedPackSize),
-      quantity: Number(quantity),
-      unit,
-      price_updated: priceUpdated,
-      expiry_date: expiryDate ? expiryDate.toISOString().split('T')[0] : null,
-    };
-
-    try {
-      const { error } = await supabase.from('stock_on_hand').insert(record);
-      if (error) {
-        Alert.alert('Saving offline', error.message);
-        await enqueue('stock_on_hand', record);
-      } else {
-        await flushQueue();
-      }
-      resetForm();
-      return true;
-    } catch {
-      await enqueue('stock_on_hand', record);
-      resetForm();
-      return true;
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const isFormDirty = !!(
+    selectedBrand ||
+    selectedType ||
+    selectedArticle ||
+    selectedMeasure ||
+    selectedPackSize ||
+    quantity ||
+    priceUpdated ||
+    expiryDate
+  );
 
   const resetForm = () => {
     setSelectedBrand('');
@@ -310,16 +347,129 @@ export default function StoreScreen() {
     setShowDatePicker(false);
   };
 
-  const isFormDirty = !!(
-    selectedBrand ||
-    selectedType ||
-    selectedArticle ||
-    selectedMeasure ||
-    selectedPackSize ||
-    quantity ||
-    priceUpdated ||
-    expiryDate
-  );
+  const addOrUpdateRow = () => {
+    if (!isFormComplete) {
+      Alert.alert('Missing fields', 'Please fill in all product fields.');
+      return;
+    }
+    const row: StockRow = {
+      id: editingId ?? newLocalId(),
+      brand: selectedBrand,
+      type: selectedType,
+      article: selectedArticle,
+      measure: selectedMeasure,
+      packSize: selectedPackSize,
+      quantity,
+      unit,
+      priceUpdated,
+      expiryDate: expiryDate ? expiryDate.toISOString() : null,
+    };
+    setRows((prev) => (editingId ? prev.map((r) => (r.id === editingId ? row : r)) : [...prev, row]));
+    setEditingId(null);
+    resetForm();
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+  };
+
+  const editRow = (id: string) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r) return;
+    setSelectedBrand(r.brand);
+    setSelectedType(r.type);
+    setSelectedArticle(r.article);
+    setSelectedMeasure(r.measure);
+    setSelectedPackSize(r.packSize);
+    setQuantity(r.quantity);
+    setUnit(r.unit);
+    setPriceUpdated(r.priceUpdated);
+    setExpiryDate(r.expiryDate ? new Date(r.expiryDate) : null);
+    setEditingId(id);
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+  };
+
+  const removeRow = (id: string) => {
+    Alert.alert('Remove SKU?', 'Remove this entry from the list?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          setRows((prev) => prev.filter((r) => r.id !== id));
+          if (editingId === id) {
+            setEditingId(null);
+            resetForm();
+          }
+        },
+      },
+    ]);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    resetForm();
+  };
+
+  const editCapturedRow = async (row: CapturedRow) => {
+    if (row.__source !== 'queue') {
+      Alert.alert(
+        'Already synced',
+        'This entry has been sent to the server and can no longer be edited from the app.',
+      );
+      return;
+    }
+    const ok = await removeQueueItemById(row.__id);
+    if (!ok) {
+      Alert.alert('Error', 'Could not find this entry to edit. It may have already synced.');
+      await reloadCaptured().catch(() => {});
+      return;
+    }
+    setSelectedBrand(row.brand ?? '');
+    setSelectedType(row.type ?? '');
+    setSelectedArticle(row.article_description ?? '');
+    setSelectedMeasure(row.measure ?? '');
+    setSelectedPackSize(row.pack_size != null ? String(row.pack_size) : '');
+    setQuantity(row.quantity != null ? String(row.quantity) : '');
+    setUnit((row.unit as 'shrinks' | 'cases') ?? 'shrinks');
+    setPriceUpdated(!!row.price_updated);
+    setExpiryDate(row.expiry_date ? new Date(row.expiry_date) : null);
+    setEditingId(null);
+    setRefreshTick((t) => t + 1);
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+  };
+
+  const deleteCapturedRow = (row: CapturedRow) => {
+    if (row.__source !== 'queue') {
+      Alert.alert(
+        'Already synced',
+        'This entry has been sent to the server and can no longer be removed from the app.',
+      );
+      return;
+    }
+    Alert.alert('Remove SKU?', 'Remove this offline entry from the queue?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          await removeQueueItemById(row.__id);
+          setRefreshTick((t) => t + 1);
+        },
+      },
+    ]);
+  };
+
+  const openExpiryPicker = () => {
+    if (Platform.OS === 'android') {
+      DateTimePickerAndroid.open({
+        value: expiryDate ?? new Date(),
+        mode: 'date',
+        onChange: (event, date) => {
+          if (event.type === 'set' && date) setExpiryDate(date);
+        },
+      });
+      return;
+    }
+    setShowDatePicker(true);
+  };
 
   const handleScanned = (code: string) => {
     const trimmed = code.trim();
@@ -337,18 +487,111 @@ export default function StoreScreen() {
   };
 
   const handleClearForm = () => {
-    if (!isFormDirty) {
+    if (!isFormDirty && rows.length === 0) {
       resetForm();
+      setEditingId(null);
       return;
     }
-    Alert.alert(
-      'Clear form?',
-      'Any unsaved entries on this form will be lost.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Clear', style: 'destructive', onPress: resetForm },
-      ],
-    );
+    const message = rows.length
+      ? `This will discard the form and all ${rows.length} staged entries.`
+      : 'Any unsaved entries on this form will be lost.';
+    Alert.alert('Clear all?', message, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Clear',
+        style: 'destructive',
+        onPress: () => {
+          resetForm();
+          setRows([]);
+          setEditingId(null);
+        },
+      },
+    ]);
+  };
+
+  const submitAllStock = async (): Promise<boolean> => {
+    if (rows.length === 0) return false;
+    setSubmitting(true);
+    const user = await getCurrentUser();
+    if (!user) {
+      Alert.alert('Error', 'Not authenticated.');
+      setSubmitting(false);
+      return false;
+    }
+
+    let onlineFailed = false;
+    for (const row of rows) {
+      const product = findProduct(
+        products,
+        row.brand,
+        row.type,
+        row.article,
+        row.measure,
+        row.packSize,
+      );
+      if (!product) {
+        setSubmitting(false);
+        Alert.alert('Error', `Could not find matching product for ${row.brand} · ${row.article}.`);
+        return false;
+      }
+      const record = {
+        user_id: user.id,
+        store_id: Number(storeId),
+        audit_id: auditId ? Number(auditId) : null,
+        product_id: product.id,
+        brand: row.brand,
+        type: row.type,
+        article_description: row.article,
+        measure: row.measure,
+        pack_size: Number(row.packSize),
+        quantity: Number(row.quantity),
+        unit: row.unit,
+        price_updated: row.priceUpdated,
+        expiry_date: row.expiryDate ? row.expiryDate.split('T')[0] : null,
+      };
+      try {
+        const { error } = await supabase.from('stock_on_hand').insert(record);
+        if (error) {
+          await enqueue('stock_on_hand', record);
+          onlineFailed = true;
+        }
+      } catch {
+        await enqueue('stock_on_hand', record);
+        onlineFailed = true;
+      }
+    }
+
+    if (onlineFailed) {
+      Alert.alert('Saving offline', 'Some entries were queued and will sync when online.');
+    } else {
+      await flushQueue();
+    }
+    setSubmitting(false);
+    return true;
+  };
+
+  const proceedToOrders = async () => {
+    const ok = await submitAllStock();
+    if (!ok) return;
+    setRows([]);
+    setEditingId(null);
+    if (auditId) await clearFormDraft(Number(auditId), '/store').catch(() => {});
+    router.push({ pathname: '/orders', params: { storeId, storeName, auditId, auditStartedAt } });
+  };
+
+  const handleDone = () => {
+    if (isFormDirty) {
+      Alert.alert(
+        'Unsaved entry',
+        'You have filled in some fields. Tap “+ Add SKU to list” to save this entry, or clear the form before continuing.',
+      );
+      return;
+    }
+    if (rows.length === 0) {
+      Alert.alert('No SKUs added', 'Add at least one SKU before continuing.');
+      return;
+    }
+    proceedToOrders();
   };
 
   if (loadingProducts) {
@@ -422,6 +665,30 @@ export default function StoreScreen() {
           <Text style={{ color: T.cyan, fontSize: 18 }}>⊞</Text>
           <Text style={{ color: T.cyan, fontSize: 14, fontWeight: '700' }}>Scan barcode to autofill</Text>
         </TouchableOpacity>
+
+        {editingId && (
+          <View
+            style={{
+              backgroundColor: alpha(T.cyan, 0.14),
+              borderWidth: 1,
+              borderColor: alpha(T.cyan, 0.4),
+              borderRadius: 12,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              marginBottom: 14,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <Text style={{ color: T.cyan, fontSize: 12, fontWeight: '700', flex: 1 }}>
+              Editing entry — tap “Update SKU” to save changes.
+            </Text>
+            <TouchableOpacity onPress={cancelEdit} hitSlop={6}>
+              <Text style={{ color: T.cyan, fontSize: 12, fontWeight: '700' }}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Product cascade */}
         <Dropdown
@@ -530,7 +797,7 @@ export default function StoreScreen() {
           <FieldLabel>Expiry date</FieldLabel>
           <TouchableOpacity
             activeOpacity={0.85}
-            onPress={() => setShowDatePicker(true)}
+            onPress={openExpiryPicker}
             style={{
               flexDirection: 'row',
               alignItems: 'center',
@@ -552,23 +819,165 @@ export default function StoreScreen() {
             <Text style={{ color: T.dimmer }}>▾</Text>
           </TouchableOpacity>
 
-          {showDatePicker && (
+          {Platform.OS === 'ios' && showDatePicker && (
             <DateTimePicker
               value={expiryDate ?? new Date()}
               mode="date"
-              display={Platform.OS === 'ios' ? 'inline' : 'default'}
+              display="inline"
               onChange={(event, date) => {
-                if (Platform.OS !== 'ios') setShowDatePicker(false);
-                if (event.type === 'set' && date) {
-                  setExpiryDate(date);
-                  if (Platform.OS === 'ios') setShowDatePicker(false);
-                } else if (event.type === 'dismissed') {
-                  setShowDatePicker(false);
-                }
+                if (event.type === 'set' && date) setExpiryDate(date);
+                setShowDatePicker(false);
               }}
             />
           )}
         </View>
+
+        {/* Add / Update button */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={addOrUpdateRow}
+          disabled={!isFormComplete}
+          style={{
+            backgroundColor: editingId ? T.cyan : T.lime,
+            borderRadius: 14,
+            paddingVertical: 14,
+            alignItems: 'center',
+            marginTop: 4,
+            marginBottom: 18,
+            opacity: isFormComplete ? 1 : 0.45,
+          }}
+        >
+          <Text style={{ color: T.bg, fontWeight: '700', fontSize: 15 }}>
+            {editingId ? 'Update SKU' : '+ Add SKU to list'}
+          </Text>
+        </TouchableOpacity>
+
+        {/* Staged rows list */}
+        <View style={{ marginBottom: 8 }}>
+          <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8 }}>
+            Stock entries ({rows.length})
+          </Text>
+          {rows.length === 0 ? (
+            <View
+              style={{
+                paddingVertical: 20,
+                paddingHorizontal: 14,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderStyle: 'dashed',
+                borderColor: T.line,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: T.dimmer, fontSize: 12.5, textAlign: 'center' }}>
+                No SKUs added yet. Fill the form and tap “+ Add SKU to list”.
+              </Text>
+            </View>
+          ) : (
+            rows.map((r) => {
+              const isEditing = editingId === r.id;
+              return (
+                <View
+                  key={r.id}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: 12,
+                    marginBottom: 8,
+                    backgroundColor: T.card,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: isEditing ? T.cyan : T.line,
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: T.ink, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                      {r.brand} · {r.article}
+                    </Text>
+                    <Text style={{ color: T.dim, fontSize: 11.5, marginTop: 2 }} numberOfLines={1}>
+                      {r.measure} · pack {r.packSize} · {r.quantity} {r.unit}
+                      {r.priceUpdated ? ' · price ✓' : ''}
+                      {r.expiryDate ? ` · exp ${r.expiryDate.slice(0, 10)}` : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => editRow(r.id)}
+                    hitSlop={8}
+                    disabled={submitting}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                  >
+                    <Text style={{ color: T.cyan, fontSize: 16 }}>✎</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => removeRow(r.id)}
+                    hitSlop={8}
+                    disabled={submitting}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                  >
+                    <Text style={{ color: T.red, fontSize: 16 }}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })
+          )}
+        </View>
+
+        {pendingSubmitted.length > 0 && (
+          <View style={{ marginTop: 8, marginBottom: 8 }}>
+            <Text style={{ fontSize: 11, color: T.dim, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: '600', marginBottom: 8 }}>
+              Already captured ({pendingSubmitted.length})
+            </Text>
+            {pendingSubmitted.map((r) => {
+              const editable = r.__source === 'queue';
+              return (
+                <View
+                  key={`${r.__source}:${r.__id}`}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: 12,
+                    marginBottom: 8,
+                    backgroundColor: T.card2,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: T.line,
+                    opacity: editable ? 1 : 0.7,
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: T.ink, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+                      {r.brand} · {r.article_description}
+                    </Text>
+                    <Text style={{ color: T.dim, fontSize: 11.5, marginTop: 2 }} numberOfLines={1}>
+                      {r.measure} · pack {r.pack_size} · {r.quantity} {r.unit}
+                      {r.price_updated ? ' · price ✓' : ''}
+                      {r.expiry_date ? ` · exp ${r.expiry_date}` : ''}
+                      {!editable ? ' · synced' : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => editCapturedRow(r)}
+                    hitSlop={8}
+                    disabled={submitting}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4, opacity: editable ? 1 : 0.4 }}
+                  >
+                    <Text style={{ color: editable ? T.cyan : T.dimmer, fontSize: 16 }}>✎</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => deleteCapturedRow(r)}
+                    hitSlop={8}
+                    disabled={submitting}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4, opacity: editable ? 1 : 0.4 }}
+                  >
+                    <Text style={{ color: editable ? T.red : T.dimmer, fontSize: 16 }}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
 
       {/* Sticky bottom actions */}
@@ -579,9 +988,9 @@ export default function StoreScreen() {
           disabled={submitting}
           style={{
             flex: 0,
-            minWidth: 110,
+            minWidth: 96,
             paddingVertical: 14,
-            paddingHorizontal: 16,
+            paddingHorizontal: 14,
             borderRadius: 14,
             alignItems: 'center',
             justifyContent: 'center',
@@ -589,21 +998,12 @@ export default function StoreScreen() {
             opacity: submitting ? 0.5 : 1,
           }}
         >
-          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>Clear form</Text>
+          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>Clear</Text>
         </TouchableOpacity>
         <TouchableOpacity
           activeOpacity={0.85}
           disabled={submitting}
-          onPress={async () => {
-            if (!isFormComplete) {
-              Alert.alert('Missing fields', 'Please fill in all product fields.');
-              return;
-            }
-            const saved = await submitStock();
-            if (saved) {
-              router.push({ pathname: '/orders', params: { storeId, storeName, auditId, auditStartedAt } });
-            }
-          }}
+          onPress={handleDone}
           style={{
             flex: 1,
             paddingVertical: 14,
@@ -614,13 +1014,15 @@ export default function StoreScreen() {
             flexDirection: 'row',
             gap: 8,
             backgroundColor: '#16A34A',
-            opacity: submitting ? 0.5 : 1,
+            opacity: submitting ? 0.5 : rows.length === 0 ? 0.7 : 1,
           }}
         >
           {submitting ? (
             <ActivityIndicator color="#fff" size="small" />
           ) : (
-            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>Save & next</Text>
+            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>
+              {rows.length > 0 ? `Done · ${rows.length} → orders` : 'Done → orders'}
+            </Text>
           )}
         </TouchableOpacity>
       </View>

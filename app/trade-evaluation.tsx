@@ -14,6 +14,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { enqueueDbInsert } from '../lib/offline-queue';
+import { getCurrentUser } from '../lib/auth';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { sanitizeText, NOTES_MAX } from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
@@ -105,7 +106,7 @@ export default function TradeEvaluationScreen() {
     }
 
     setSubmitting(true);
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) {
       Alert.alert('Error', 'Not authenticated.');
       setSubmitting(false);

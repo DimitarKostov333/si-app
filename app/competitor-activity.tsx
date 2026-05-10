@@ -17,6 +17,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '../lib/supabase';
 import { uploadPhoto, buildFolderName, buildPhotoFilename, cleanupLocalPhoto } from '../lib/photos';
 import { enqueuePhotoSubmission, persistPhoto } from '../lib/offline-queue';
+import { getCurrentUser } from '../lib/auth';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import { sanitizeText, NOTES_MAX } from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
@@ -247,7 +248,7 @@ export default function CompetitorActivityScreen() {
     }
 
     setSubmitting(true);
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) {
       Alert.alert('Error', 'Not authenticated.');
       setSubmitting(false);

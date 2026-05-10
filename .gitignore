@@ -7,3 +7,6 @@ credentials.json
 *.apk
 .lh
 .history
+.env
+.env.*
+!.env.example

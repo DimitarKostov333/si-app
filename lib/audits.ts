@@ -1,5 +1,7 @@
 import { supabase } from './supabase';
-import { enqueueDbUpdate } from './offline-queue';
+import { getCurrentUser } from './auth';
+import { enqueueAuditInsert, enqueueDbUpdate } from './offline-queue';
+import { log } from './log';
 
 export type AuditHandle = {
   id: number;
@@ -15,24 +17,36 @@ export async function startAudit(
   storeId: number,
   coords?: { latitude: number; longitude: number } | null,
 ): Promise<AuditHandle> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (!user) throw new Error('Not authenticated');
 
   const startedAt = new Date().toISOString();
-  const { data, error } = await supabase
-    .from('audits')
-    .insert({
-      user_id: user.id,
-      store_id: storeId,
-      started_at: startedAt,
-      latitude: coords?.latitude ?? null,
-      longitude: coords?.longitude ?? null,
-    })
-    .select('id, started_at')
-    .single();
+  const payload = {
+    user_id: user.id,
+    store_id: storeId,
+    started_at: startedAt,
+    latitude: coords?.latitude ?? null,
+    longitude: coords?.longitude ?? null,
+  };
 
-  if (error) throw new Error(error.message);
-  return { id: data.id, started_at: data.started_at };
+  try {
+    const { data, error } = await supabase
+      .from('audits')
+      .insert(payload)
+      .select('id, started_at')
+      .single();
+    if (error) throw new Error(error.message);
+    log('startAudit.online', { id: data.id, store_id: storeId });
+    return { id: data.id, started_at: data.started_at };
+  } catch (e: any) {
+    // Offline: assign a negative temp id used by child rows. flushQueue
+    // replays the audit_insert first and rewrites every queued record's
+    // audit_id (or match.id, for endAudit) from temp to real before insert.
+    const localId = -Date.now();
+    log('startAudit.queued', { local_audit_id: localId, store_id: storeId, error: e?.message });
+    await enqueueAuditInsert(localId, payload);
+    return { id: localId, started_at: startedAt };
+  }
 }
 
 export async function endAudit(auditId: number, startedAt: string): Promise<EndAuditResult> {
@@ -51,10 +65,12 @@ export async function endAudit(auditId: number, startedAt: string): Promise<EndA
       .eq('id', auditId);
 
     if (error) throw new Error(error.message);
+    log('endAudit.online', { id: auditId, durationSeconds });
     return { durationSeconds, queued: false };
-  } catch (e) {
+  } catch (e: any) {
     // Network/server failure: persist the close so the visit is reliably
     // marked done once connectivity returns.
+    log('endAudit.queued', { id: auditId, durationSeconds, error: e?.message });
     await enqueueDbUpdate('audits', { id: auditId }, update);
     return { durationSeconds, queued: true };
   }

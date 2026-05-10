@@ -16,6 +16,8 @@ import { supabase } from '../lib/supabase';
 import { endAudit } from '../lib/audits';
 import { formatDuration } from '../lib/time-entries';
 import { clearAuditStep, clearAllDrafts } from '../lib/audit-progress';
+import { getQueuedAuditSummary } from '../lib/offline-queue';
+import { getRealAuditId } from '../lib/temp-id-map';
 import { T, alpha } from '../lib/tokens';
 import SecondaryButton from '../components/rep/SecondaryButton';
 
@@ -71,43 +73,60 @@ export default function AuditSummaryScreen() {
 
   useEffect(() => {
     if (!auditId) return;
-    const id = Number(auditId);
+    const tempOrReal = Number(auditId);
     (async () => {
-      const [stock, orders, competitor, inStore, trade] = await Promise.all([
-        supabase.from('stock_on_hand').select('id', { count: 'exact', head: true }).eq('audit_id', id),
-        supabase.from('orders').select('id', { count: 'exact', head: true }).eq('audit_id', id),
+      // If this audit was started offline, the URL still carries the negative
+      // temp id. After flush, the server data lives under the real id —
+      // resolve so the server counts find it.
+      const real = await getRealAuditId(tempOrReal);
+      const serverId = real ?? tempOrReal;
+
+      // Server counts. Tolerate failure (offline / unresolved temp id):
+      // each settles independently and falls back to "nothing here yet".
+      const [stockRes, ordersRes, competitorRes, inStoreRes, tradeRes] = await Promise.allSettled([
+        supabase.from('stock_on_hand').select('id', { count: 'exact', head: true }).eq('audit_id', serverId),
+        supabase.from('orders').select('id', { count: 'exact', head: true }).eq('audit_id', serverId),
         supabase
           .from('competitor_activity')
           .select('photo_1_path, photo_2_path')
-          .eq('audit_id', id)
+          .eq('audit_id', serverId)
           .maybeSingle(),
         supabase
           .from('in_store_activity')
           .select('photo_1_path, photo_2_path, photo_3_path, photo_4_path')
-          .eq('audit_id', id)
+          .eq('audit_id', serverId)
           .maybeSingle(),
-        supabase.from('trade_evaluation').select('id').eq('audit_id', id).maybeSingle(),
+        supabase.from('trade_evaluation').select('id').eq('audit_id', serverId).maybeSingle(),
       ]);
 
-      const competitorPhotos = competitor.data
-        ? [competitor.data.photo_1_path, competitor.data.photo_2_path].filter(Boolean).length
+      const stock = stockRes.status === 'fulfilled' ? stockRes.value.count ?? 0 : 0;
+      const orders = ordersRes.status === 'fulfilled' ? ordersRes.value.count ?? 0 : 0;
+      const competitor = competitorRes.status === 'fulfilled' ? competitorRes.value.data : null;
+      const inStore = inStoreRes.status === 'fulfilled' ? inStoreRes.value.data : null;
+      const trade = tradeRes.status === 'fulfilled' ? tradeRes.value.data : null;
+
+      const competitorPhotos = competitor
+        ? [competitor.photo_1_path, competitor.photo_2_path].filter(Boolean).length
         : 0;
-      const inStorePhotos = inStore.data
+      const inStorePhotos = inStore
         ? [
-            inStore.data.photo_1_path,
-            inStore.data.photo_2_path,
-            inStore.data.photo_3_path,
-            inStore.data.photo_4_path,
+            inStore.photo_1_path,
+            inStore.photo_2_path,
+            inStore.photo_3_path,
+            inStore.photo_4_path,
           ].filter(Boolean).length
         : 0;
 
+      // Queued (offline-captured) rows still reference the temp id locally.
+      const queued = await getQueuedAuditSummary(tempOrReal).catch(() => null);
+
       setCounts({
-        stock: stock.count ?? 0,
-        orders: orders.count ?? 0,
-        photos: competitorPhotos + inStorePhotos,
-        competitor: !!competitor.data,
-        inStore: !!inStore.data,
-        trade: !!trade.data,
+        stock: stock + (queued?.stock ?? 0),
+        orders: orders + (queued?.orders ?? 0),
+        photos: competitorPhotos + inStorePhotos + (queued?.competitorPhotos ?? 0) + (queued?.inStorePhotos ?? 0),
+        competitor: !!competitor || !!queued?.competitor,
+        inStore: !!inStore || !!queued?.inStore,
+        trade: !!trade || !!queued?.trade,
       });
     })().catch((e) => Alert.alert('Error', e.message ?? 'Could not load summary.'));
   }, [auditId]);
@@ -119,10 +138,15 @@ export default function AuditSummaryScreen() {
     }
     setSubmitting(true);
     try {
-      const { durationSeconds, queued } = await endAudit(Number(auditId), auditStartedAt);
+      const tempOrReal = Number(auditId);
+      // If this audit was offline-started and has since synced, point endAudit
+      // at the real server id so the UPDATE matches a row.
+      const real = await getRealAuditId(tempOrReal);
+      const endId = real ?? tempOrReal;
+      const { durationSeconds, queued } = await endAudit(endId, auditStartedAt);
       await Promise.all([
         clearAuditStep().catch(() => {}),
-        clearAllDrafts(Number(auditId)).catch(() => {}),
+        clearAllDrafts(tempOrReal).catch(() => {}),
       ]);
       const title = queued ? 'Visit queued' : 'Visit submitted';
       const body = queued
