@@ -36,14 +36,20 @@ const SLOT_LABELS = ['Storefront', 'Promo / endcap', 'Shelf condition', 'Other']
 function PhotoSlot({
   uri,
   onPress,
+  onRemove,
   disabled,
   index,
+  synced,
 }: {
   uri: string | null;
   onPress: () => void;
+  onRemove?: () => void;
   disabled?: boolean;
   index: number;
+  synced?: boolean;
 }) {
+  const badgeColor = synced ? T.lime : T.cyan;
+  const badgeText = synced ? 'SYNCED' : 'SAVED';
   return (
     <TouchableOpacity
       activeOpacity={0.85}
@@ -71,15 +77,15 @@ function PhotoSlot({
               position: 'absolute',
               bottom: 6,
               right: 6,
-              width: 20,
-              height: 20,
-              borderRadius: 10,
-              backgroundColor: T.lime,
+              paddingHorizontal: 7,
+              paddingVertical: 2,
+              borderRadius: 999,
+              backgroundColor: badgeColor,
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <Text style={{ color: T.bg, fontSize: 10, fontWeight: '700' }}>✓</Text>
+            <Text style={{ color: T.bg, fontSize: 9, fontWeight: '700', letterSpacing: 0.4 }}>{badgeText}</Text>
           </View>
           <View
             style={{
@@ -94,6 +100,25 @@ function PhotoSlot({
           >
             <Text style={{ color: T.ink, fontSize: 9.5, fontWeight: '700' }}>{index + 1}</Text>
           </View>
+          {onRemove && !disabled && (
+            <TouchableOpacity
+              onPress={onRemove}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              style={{
+                position: 'absolute',
+                top: 6,
+                right: 6,
+                width: 22,
+                height: 22,
+                borderRadius: 11,
+                backgroundColor: alpha(T.bg, 0.75),
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: T.ink, fontSize: 12, fontWeight: '700', lineHeight: 14 }}>✕</Text>
+            </TouchableOpacity>
+          )}
         </>
       ) : (
         <>
@@ -121,6 +146,7 @@ export default function InStoreActivityScreen() {
   }>();
 
   const [photos, setPhotos] = useState<(string | null)[]>([null, null, null, null]);
+  const [photoSyncs, setPhotoSyncs] = useState<boolean[]>([false, false, false, false]);
   const [summary, setSummary] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -189,6 +215,24 @@ export default function InStoreActivityScreen() {
       updated[index] = uri;
       return updated;
     });
+    setPhotoSyncs((prev) => {
+      const updated = [...prev];
+      updated[index] = false;
+      return updated;
+    });
+  };
+
+  const removePhotoAt = (index: number) => {
+    setPhotos((prev) => {
+      const updated = [...prev];
+      updated[index] = null;
+      return updated;
+    });
+    setPhotoSyncs((prev) => {
+      const updated = [...prev];
+      updated[index] = false;
+      return updated;
+    });
   };
 
   const takeFromCamera = async (index: number) => {
@@ -210,7 +254,7 @@ export default function InStoreActivityScreen() {
     const result = await ImagePicker.launchImageLibraryAsync({
       quality: 0.7,
       allowsEditing: false,
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'],
     });
     if (!result.canceled && result.assets[0]) setPhotoAt(index, result.assets[0].uri);
   };
@@ -277,6 +321,12 @@ export default function InStoreActivityScreen() {
       });
 
       if (error) throw new Error(error.message);
+
+      setPhotoSyncs((prev) => {
+        const updated = [...prev];
+        for (const i of filledIndexes) updated[i] = true;
+        return updated;
+      });
 
       // Photos are durably uploaded; drop the local cache copies.
       await Promise.all(filledIndexes.map((i) => cleanupLocalPhoto(photos[i])));
@@ -398,12 +448,12 @@ export default function InStoreActivityScreen() {
           </View>
           <View style={{ gap: 8 }}>
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              <PhotoSlot uri={photos[0]} onPress={() => pickPhoto(0)} disabled={submitted || submitting} index={0} />
-              <PhotoSlot uri={photos[1]} onPress={() => pickPhoto(1)} disabled={submitted || submitting} index={1} />
+              <PhotoSlot uri={photos[0]} onPress={() => pickPhoto(0)} onRemove={() => removePhotoAt(0)} disabled={submitted || submitting} index={0} synced={photoSyncs[0]} />
+              <PhotoSlot uri={photos[1]} onPress={() => pickPhoto(1)} onRemove={() => removePhotoAt(1)} disabled={submitted || submitting} index={1} synced={photoSyncs[1]} />
             </View>
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              <PhotoSlot uri={photos[2]} onPress={() => pickPhoto(2)} disabled={submitted || submitting} index={2} />
-              <PhotoSlot uri={photos[3]} onPress={() => pickPhoto(3)} disabled={submitted || submitting} index={3} />
+              <PhotoSlot uri={photos[2]} onPress={() => pickPhoto(2)} onRemove={() => removePhotoAt(2)} disabled={submitted || submitting} index={2} synced={photoSyncs[2]} />
+              <PhotoSlot uri={photos[3]} onPress={() => pickPhoto(3)} onRemove={() => removePhotoAt(3)} disabled={submitted || submitting} index={3} synced={photoSyncs[3]} />
             </View>
           </View>
         </View>
@@ -424,7 +474,7 @@ export default function InStoreActivityScreen() {
             value={summary}
             onChangeText={setSummary}
             multiline
-            placeholder="What did you observe in-store? Highlights, blockers…"
+            placeholder="Press the Dictate button and speak the notes you want to record, they will be converted to text here"
             placeholderTextColor={T.dimmer}
             editable={!submitted}
             maxLength={NOTES_MAX}

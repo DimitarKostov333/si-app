@@ -36,6 +36,7 @@ export default function RootLayout() {
   const [biometricVerified, setBiometricVerified] = useState(false);
   const biometricChecked = useRef(false);
   const lastUserIdRef = useRef<string | null>(null);
+  const sessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     startQueueListener();
@@ -83,7 +84,8 @@ export default function RootLayout() {
           supabase.auth.signOut();
           return;
         }
-        const timeout = setTimeout(() => {
+        if (sessionTimerRef.current) clearTimeout(sessionTimerRef.current);
+        sessionTimerRef.current = setTimeout(() => {
           supabase.auth.signOut();
         }, SESSION_DURATION_MS - elapsed);
 
@@ -120,9 +122,11 @@ export default function RootLayout() {
         } else if (biometricVerified) {
           if (!AUTHED_ROUTES.includes(segments[0] as string)) router.replace('/home');
         }
-
-        return () => clearTimeout(timeout);
       } else {
+        if (sessionTimerRef.current) {
+          clearTimeout(sessionTimerRef.current);
+          sessionTimerRef.current = null;
+        }
         biometricChecked.current = false;
         setBiometricVerified(false);
         if (segments[0] !== undefined && segments[0] !== '(index)') {
@@ -131,7 +135,13 @@ export default function RootLayout() {
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      subscription.unsubscribe();
+      if (sessionTimerRef.current) {
+        clearTimeout(sessionTimerRef.current);
+        sessionTimerRef.current = null;
+      }
+    };
   }, [segments, biometricVerified]);
 
   return (

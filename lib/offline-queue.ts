@@ -5,10 +5,11 @@ import { supabase } from './supabase';
 import { uploadFile, resizePhoto } from './photos';
 import { setQueueState, setPending, markSyncedNow } from './queue-state';
 
-let flushInFlight: Promise<{ sent: number; failed: number }> | null = null;
+let flushInFlight: Promise<{ sent: number; failed: number; dropped: number }> | null = null;
 
 const QUEUE_KEY = 'offline_queue';
 const PHOTOS_DIR = 'pending_photos/';
+const MAX_ATTEMPTS = 5;
 
 export type DBInsert = {
   type: 'db_insert';
@@ -16,6 +17,17 @@ export type DBInsert = {
   table: string;
   data: Record<string, any>;
   created_at: number;
+  attempts?: number;
+};
+
+export type DBUpdate = {
+  type: 'db_update';
+  id: string;
+  table: string;
+  match: Record<string, any>;
+  data: Record<string, any>;
+  created_at: number;
+  attempts?: number;
 };
 
 export type PhotoSpec = {
@@ -32,9 +44,10 @@ export type PhotoSubmission = {
   photos: PhotoSpec[];
   recordTemplate: Record<string, any>;
   created_at: number;
+  attempts?: number;
 };
 
-export type PendingRecord = DBInsert | PhotoSubmission;
+export type PendingRecord = DBInsert | DBUpdate | PhotoSubmission;
 
 const queueFilePath = (): string | null =>
   FileSystem.documentDirectory ? FileSystem.documentDirectory + 'offline_queue.json' : null;
@@ -120,6 +133,23 @@ export async function enqueueDbInsert(table: string, data: Record<string, any>):
 // Backwards-compat alias used by existing screens (store.tsx, orders.tsx).
 export const enqueue = enqueueDbInsert;
 
+export async function enqueueDbUpdate(
+  table: string,
+  match: Record<string, any>,
+  data: Record<string, any>,
+): Promise<void> {
+  const queue = await readQueue();
+  queue.push({
+    type: 'db_update',
+    id: newId(),
+    table,
+    match,
+    data,
+    created_at: Date.now(),
+  });
+  await writeQueue(queue);
+}
+
 export async function enqueuePhotoSubmission(args: {
   table: string;
   photos: PhotoSpec[];
@@ -137,7 +167,7 @@ export async function enqueuePhotoSubmission(args: {
   await writeQueue(queue);
 }
 
-export function flushQueue(): Promise<{ sent: number; failed: number }> {
+export function flushQueue(): Promise<{ sent: number; failed: number; dropped: number }> {
   if (flushInFlight) return flushInFlight;
   flushInFlight = (async () => {
     try {
@@ -145,22 +175,53 @@ export function flushQueue(): Promise<{ sent: number; failed: number }> {
       setPending(queue.length);
       if (queue.length === 0) {
         markSyncedNow();
-        return { sent: 0, failed: 0 };
+        return { sent: 0, failed: 0, dropped: 0 };
       }
 
       setQueueState({ status: 'uploading', current: 0, total: queue.length });
 
       let sent = 0;
+      let dropped = 0;
       let processed = 0;
       const remaining: PendingRecord[] = [];
+
+      const recordFailed = (record: PendingRecord, reason: string) => {
+        const attempts = (record.attempts ?? 0) + 1;
+        if (attempts >= MAX_ATTEMPTS) {
+          console.error(
+            '[queue] dropping poison record',
+            record.type,
+            record.id,
+            'after',
+            attempts,
+            'attempts:',
+            reason,
+          );
+          if (record.type === 'photo_submission') {
+            // best-effort cleanup of orphaned local files
+            deletePhotoFiles(record.photos).catch(() => {});
+          }
+          dropped++;
+        } else {
+          remaining.push({ ...record, attempts });
+        }
+      };
 
       for (const record of queue) {
         try {
           if (record.type === 'db_insert') {
             const { error } = await supabase.from(record.table).insert(record.data);
             if (error) {
-              console.error('[queue] db_insert supabase error', record.table, record.id, error.message);
-              remaining.push(record);
+              recordFailed(record, error.message);
+            } else {
+              sent++;
+            }
+          } else if (record.type === 'db_update') {
+            let q = supabase.from(record.table).update(record.data);
+            for (const [k, v] of Object.entries(record.match)) q = q.eq(k, v);
+            const { error } = await q;
+            if (error) {
+              recordFailed(record, error.message);
             } else {
               sent++;
             }
@@ -172,16 +233,14 @@ export function flushQueue(): Promise<{ sent: number; failed: number }> {
             }
             const { error } = await supabase.from(record.table).insert(finalRecord);
             if (error) {
-              console.error('[queue] photo_submission supabase error', record.table, record.id, error.message);
-              remaining.push(record);
+              recordFailed(record, error.message);
             } else {
               await deletePhotoFiles(record.photos);
               sent++;
             }
           }
         } catch (e: any) {
-          console.error('[queue] flush exception', record.type, record.id, e?.message ?? String(e));
-          remaining.push(record);
+          recordFailed(record, e?.message ?? String(e));
         }
         processed++;
         setQueueState({ status: 'uploading', current: processed, total: queue.length });
@@ -189,7 +248,7 @@ export function flushQueue(): Promise<{ sent: number; failed: number }> {
 
       await writeQueue(remaining);
       if (remaining.length === 0 && sent > 0) markSyncedNow();
-      return { sent, failed: remaining.length };
+      return { sent, failed: remaining.length, dropped };
     } finally {
       setQueueState({ status: 'idle', current: 0, total: 0 });
       flushInFlight = null;

@@ -1,8 +1,14 @@
 import { supabase } from './supabase';
+import { enqueueDbUpdate } from './offline-queue';
 
 export type AuditHandle = {
   id: number;
   started_at: string;
+};
+
+export type EndAuditResult = {
+  durationSeconds: number;
+  queued: boolean;
 };
 
 export async function startAudit(
@@ -29,19 +35,27 @@ export async function startAudit(
   return { id: data.id, started_at: data.started_at };
 }
 
-export async function endAudit(auditId: number, startedAt: string): Promise<number> {
+export async function endAudit(auditId: number, startedAt: string): Promise<EndAuditResult> {
   const now = new Date();
   const start = new Date(startedAt);
   const durationSeconds = Math.max(0, Math.floor((now.getTime() - start.getTime()) / 1000));
+  const update = {
+    ended_at: now.toISOString(),
+    duration_seconds: durationSeconds,
+  };
 
-  const { error } = await supabase
-    .from('audits')
-    .update({
-      ended_at: now.toISOString(),
-      duration_seconds: durationSeconds,
-    })
-    .eq('id', auditId);
+  try {
+    const { error } = await supabase
+      .from('audits')
+      .update(update)
+      .eq('id', auditId);
 
-  if (error) throw new Error(error.message);
-  return durationSeconds;
+    if (error) throw new Error(error.message);
+    return { durationSeconds, queued: false };
+  } catch (e) {
+    // Network/server failure: persist the close so the visit is reliably
+    // marked done once connectivity returns.
+    await enqueueDbUpdate('audits', { id: auditId }, update);
+    return { durationSeconds, queued: true };
+  }
 }

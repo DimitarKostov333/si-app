@@ -119,12 +119,16 @@ export default function AuditSummaryScreen() {
     }
     setSubmitting(true);
     try {
-      const durationSeconds = await endAudit(Number(auditId), auditStartedAt);
+      const { durationSeconds, queued } = await endAudit(Number(auditId), auditStartedAt);
       await Promise.all([
         clearAuditStep().catch(() => {}),
         clearAllDrafts(Number(auditId)).catch(() => {}),
       ]);
-      Alert.alert('Visit submitted', `Duration: ${formatDuration(durationSeconds)}.`, [
+      const title = queued ? 'Visit queued' : 'Visit submitted';
+      const body = queued
+        ? `Duration: ${formatDuration(durationSeconds)}. Will sync when you're back online.`
+        : `Duration: ${formatDuration(durationSeconds)}.`;
+      Alert.alert(title, body, [
         { text: 'OK', onPress: () => router.replace('/home') },
       ]);
     } catch (e: any) {

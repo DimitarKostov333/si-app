@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
-  FlatList,
   ScrollView,
 } from 'react-native';
 import * as Location from 'expo-location';
@@ -608,12 +607,10 @@ export default function HomeScreen() {
             {filtered.length === 0 ? (
               <Text style={{ color: T.dim, fontSize: 13, padding: 16, textAlign: 'center' }}>No stores found</Text>
             ) : (
-              <FlatList
-                data={filtered}
-                keyExtractor={(item) => item.id.toString()}
-                keyboardShouldPersistTaps="handled"
-                renderItem={({ item, index }) => (
+              <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                {filtered.map((item, index) => (
                   <TouchableOpacity
+                    key={item.id.toString()}
                     style={{
                       paddingHorizontal: 14,
                       paddingVertical: 12,
@@ -649,8 +646,8 @@ export default function HomeScreen() {
                     </View>
                     <Text style={{ color: T.dimmer, fontSize: 16 }}>›</Text>
                   </TouchableOpacity>
-                )}
-              />
+                ))}
+              </ScrollView>
             )}
           </View>
         )}

@@ -30,8 +30,10 @@ export async function uploadFile(
 ): Promise<string> {
   if (onProgress) onProgress(0);
 
-  const { data: sessionData } = await supabase.auth.getSession();
-  console.log('[upload] session present?', !!sessionData.session, 'user:', sessionData.session?.user?.id ?? 'none');
+  if (__DEV__) {
+    const { data: sessionData } = await supabase.auth.getSession();
+    console.log('[upload] session present?', !!sessionData.session, 'user:', sessionData.session?.user?.id ?? 'none');
+  }
 
   const base64 = await FileSystem.readAsStringAsync(uri, {
     encoding: FileSystem.EncodingType.Base64,

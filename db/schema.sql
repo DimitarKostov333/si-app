@@ -38,11 +38,16 @@ alter table public.audits
 -- Allow users to UPDATE their own audits so endAudit() can set ended_at /
 -- duration_seconds. Without this, the original RLS only granted SELECT and
 -- INSERT, so updates silently affected 0 rows and ended_at stayed null.
+--
+-- The `ended_at IS NULL` clause in `using` makes a closed audit invisible
+-- to UPDATE: once a visit is submitted (ended_at set), the row cannot be
+-- re-opened or otherwise modified by the rep — useful as a tamper-evident
+-- guard against retroactively bending visit-duration metrics.
 drop policy if exists "Users can update their own audits" on public.audits;
 create policy "Users can update their own audits"
   on public.audits
   for update to authenticated
-  using (auth.uid() = user_id)
+  using (auth.uid() = user_id and ended_at is null)
   with check (auth.uid() = user_id);
 
 -- 3. audit_id FK on every child table that belongs to an audit.

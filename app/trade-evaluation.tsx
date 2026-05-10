@@ -238,7 +238,7 @@ export default function TradeEvaluationScreen() {
             value={summary}
             onChangeText={setSummary}
             multiline
-            placeholder="Concerns or comments about what's happening inside the store…"
+            placeholder="Press the Dictate button and speak the notes you want to record, they will be converted to text here"
             placeholderTextColor={T.dimmer}
             editable={!submitted}
             maxLength={NOTES_MAX}

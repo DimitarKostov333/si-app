@@ -34,14 +34,20 @@ function formatElapsed(seconds: number) {
 function PhotoSlot({
   uri,
   onPress,
+  onRemove,
   disabled,
   label,
+  synced,
 }: {
   uri: string | null;
   onPress: () => void;
+  onRemove?: () => void;
   disabled?: boolean;
   label: string;
+  synced?: boolean;
 }) {
+  const badgeColor = synced ? T.lime : T.cyan;
+  const badgeText = synced ? 'SYNCED' : 'SAVED';
   return (
     <TouchableOpacity
       activeOpacity={0.85}
@@ -68,16 +74,35 @@ function PhotoSlot({
               position: 'absolute',
               bottom: 8,
               right: 8,
-              width: 22,
-              height: 22,
-              borderRadius: 11,
-              backgroundColor: T.lime,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+              borderRadius: 999,
+              backgroundColor: badgeColor,
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <Text style={{ color: T.bg, fontSize: 11, fontWeight: '700' }}>✓</Text>
+            <Text style={{ color: T.bg, fontSize: 10, fontWeight: '700', letterSpacing: 0.5 }}>{badgeText}</Text>
           </View>
+          {onRemove && !disabled && (
+            <TouchableOpacity
+              onPress={onRemove}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              style={{
+                position: 'absolute',
+                top: 8,
+                right: 8,
+                width: 26,
+                height: 26,
+                borderRadius: 13,
+                backgroundColor: alpha(T.bg, 0.75),
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: T.ink, fontSize: 14, fontWeight: '700', lineHeight: 16 }}>✕</Text>
+            </TouchableOpacity>
+          )}
         </>
       ) : (
         <>
@@ -104,6 +129,17 @@ export default function CompetitorActivityScreen() {
 
   const [photo1, setPhoto1] = useState<string | null>(null);
   const [photo2, setPhoto2] = useState<string | null>(null);
+  const [photo1Synced, setPhoto1Synced] = useState(false);
+  const [photo2Synced, setPhoto2Synced] = useState(false);
+
+  const updatePhoto1 = (uri: string | null) => {
+    setPhoto1(uri);
+    setPhoto1Synced(false);
+  };
+  const updatePhoto2 = (uri: string | null) => {
+    setPhoto2(uri);
+    setPhoto2Synced(false);
+  };
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -183,7 +219,7 @@ export default function CompetitorActivityScreen() {
     const result = await ImagePicker.launchImageLibraryAsync({
       quality: 0.7,
       allowsEditing: false,
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'],
     });
     if (!result.canceled && result.assets[0]) setPhoto(result.assets[0].uri);
   };
@@ -241,6 +277,9 @@ export default function CompetitorActivityScreen() {
       });
 
       if (error) throw new Error(error.message);
+
+      setPhoto1Synced(true);
+      setPhoto2Synced(true);
 
       // Photos are durably on the server; drop the local cache copies.
       await Promise.all([cleanupLocalPhoto(photo1), cleanupLocalPhoto(photo2)]);
@@ -345,9 +384,11 @@ export default function CompetitorActivityScreen() {
           <FieldLabel>Photo 1</FieldLabel>
           <PhotoSlot
             uri={photo1}
-            onPress={() => pickPhoto(setPhoto1)}
+            onPress={() => pickPhoto(updatePhoto1)}
+            onRemove={() => updatePhoto1(null)}
             disabled={submitted || submitting}
             label="Storefront / display"
+            synced={photo1Synced}
           />
         </View>
 
@@ -355,9 +396,11 @@ export default function CompetitorActivityScreen() {
           <FieldLabel>Photo 2</FieldLabel>
           <PhotoSlot
             uri={photo2}
-            onPress={() => pickPhoto(setPhoto2)}
+            onPress={() => pickPhoto(updatePhoto2)}
+            onRemove={() => updatePhoto2(null)}
             disabled={submitted || submitting}
             label="Pricing / shelf-talker"
+            synced={photo2Synced}
           />
         </View>
 
@@ -377,7 +420,7 @@ export default function CompetitorActivityScreen() {
             value={notes}
             onChangeText={setNotes}
             multiline
-            placeholder="What did you see? Pricing, promotions, new SKUs…"
+            placeholder="Press the Dictate button and speak the notes you want to record, they will be converted to text here"
             placeholderTextColor={T.dimmer}
             editable={!submitted}
             maxLength={NOTES_MAX}
