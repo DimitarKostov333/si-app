@@ -32,6 +32,7 @@ import { T, alpha } from '../lib/tokens';
 import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
+import BarcodeScannerModal from '../components/rep/BarcodeScannerModal';
 
 type OrderRow = {
   id: string;
@@ -42,6 +43,8 @@ type OrderRow = {
   packSize: string;
   quantity: string;
   unit: 'shrinks' | 'cases';
+  orderNumber: string;
+  scanned: boolean;
 };
 
 function newLocalId(): string {
@@ -110,9 +113,14 @@ export default function OrdersScreen() {
   const [selectedPackSize, setSelectedPackSize] = useState('');
   const [quantity, setQuantity] = useState('');
   const [unit, setUnit] = useState<'shrinks' | 'cases'>('shrinks');
+  const [orderNumber, setOrderNumber] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [rows, setRows] = useState<OrderRow[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [formScanned, setFormScanned] = useState(false);
+  const [barcodedProductIds, setBarcodedProductIds] = useState<Set<string>>(new Set());
+  const [barcodeTipDismissed, setBarcodeTipDismissed] = useState(false);
   type CapturedRow = {
     __source: 'queue' | 'server';
     __id: string;
@@ -123,6 +131,8 @@ export default function OrdersScreen() {
     pack_size?: number;
     quantity?: number;
     unit?: string;
+    order_number?: string | null;
+    scanned?: boolean;
   };
   const [pendingSubmitted, setPendingSubmitted] = useState<CapturedRow[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -144,7 +154,7 @@ export default function OrdersScreen() {
     try {
       const { data } = await supabase
         .from('orders')
-        .select('id, brand, type, article_description, measure, pack_size, quantity, unit')
+        .select('id, brand, type, article_description, measure, pack_size, quantity, unit, order_number')
         .eq('audit_id', real)
         .order('created_at', { ascending: true });
       server = (data ?? []).map((row: any) => ({
@@ -157,6 +167,7 @@ export default function OrdersScreen() {
         pack_size: row.pack_size,
         quantity: row.quantity,
         unit: row.unit,
+        order_number: row.order_number,
       }));
     } catch {
       // offline — show only the queued side
@@ -192,6 +203,8 @@ export default function OrdersScreen() {
     setSelectedPackSize(row.pack_size != null ? String(row.pack_size) : '');
     setQuantity(row.quantity != null ? String(row.quantity) : '');
     setUnit((row.unit as 'shrinks' | 'cases') ?? 'shrinks');
+    setOrderNumber(row.order_number ?? '');
+    setFormScanned(!!row.scanned);
     setEditingId(null);
     setRefreshTick((t) => t + 1);
     scrollRef.current?.scrollTo({ y: 0, animated: true });
@@ -261,6 +274,7 @@ export default function OrdersScreen() {
         if (composer.packSize) setSelectedPackSize(composer.packSize);
         if (composer.quantity) setQuantity(composer.quantity);
         if (composer.unit) setUnit(composer.unit);
+        if (composer.orderNumber) setOrderNumber(composer.orderNumber);
         if (savedRows.length) setRows(savedRows);
       })
       .catch(() => {});
@@ -276,6 +290,7 @@ export default function OrdersScreen() {
         !selectedMeasure &&
         !selectedPackSize &&
         !quantity &&
+        !orderNumber &&
         unit === 'shrinks';
       if (composerEmpty && rows.length === 0) {
         clearFormDraft(Number(auditId), '/orders').catch(() => {});
@@ -289,13 +304,14 @@ export default function OrdersScreen() {
             packSize: selectedPackSize,
             quantity,
             unit,
+            orderNumber,
           },
           rows,
         }).catch(() => {});
       }
     }, 500);
     return () => clearTimeout(handle);
-  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, rows]);
+  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, orderNumber, rows]);
 
   useEffect(() => {
     getProducts()
@@ -303,6 +319,67 @@ export default function OrdersScreen() {
       .catch((e) => Alert.alert('Error', e.message))
       .finally(() => setLoadingProducts(false));
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from('product_barcodes')
+      .select('product_id')
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        setBarcodedProductIds(new Set(data.map((r: any) => r.product_id)));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const cascadeProductHasBarcode = useMemo(() => {
+    if (!selectedBrand || barcodedProductIds.size === 0) return false;
+    return products.some((p) => {
+      if (p.brand !== selectedBrand) return false;
+      if (selectedType && p.type !== selectedType) return false;
+      if (selectedArticle && p.article_description !== selectedArticle) return false;
+      if (selectedMeasure && p.measure !== selectedMeasure) return false;
+      if (selectedPackSize && String(p.pack_size) !== selectedPackSize) return false;
+      return barcodedProductIds.has(p.id);
+    });
+  }, [products, barcodedProductIds, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize]);
+
+  const showBarcodeTip = cascadeProductHasBarcode && !barcodeTipDismissed && !editingId;
+
+  const handleScanned = async (code: string) => {
+    const trimmed = code.trim();
+    setScannerOpen(false);
+
+    let match = products.find((p) => p.pnp_article_no === trimmed || p.supplier_product_code === trimmed);
+
+    if (!match) {
+      try {
+        const { data } = await supabase
+          .from('product_barcodes')
+          .select('product_id')
+          .eq('barcode', trimmed)
+          .maybeSingle();
+        if (data?.product_id) {
+          match = products.find((p) => p.id === data.product_id);
+        }
+      } catch {
+        // Network failure — fall through to the no-match alert below.
+      }
+    }
+
+    if (!match) {
+      Alert.alert('No match', `No product found for code "${trimmed}".`);
+      return;
+    }
+    setSelectedBrand(match.brand);
+    setSelectedType(match.type);
+    setSelectedArticle(match.article_description);
+    setSelectedMeasure(match.measure);
+    setSelectedPackSize(String(match.pack_size));
+    setFormScanned(true);
+  };
 
   const brands = useMemo(() => uniqueBrands(products), [products]);
   const types = useMemo(() => typesForBrand(products, selectedBrand), [products, selectedBrand]);
@@ -319,21 +396,29 @@ export default function OrdersScreen() {
     setSelectedArticle('');
     setSelectedMeasure('');
     setSelectedPackSize('');
+    setFormScanned(false);
   };
   const handleTypeSelect = (type: string) => {
     setSelectedType(type);
     setSelectedArticle('');
     setSelectedMeasure('');
     setSelectedPackSize('');
+    setFormScanned(false);
   };
   const handleArticleSelect = (article: string) => {
     setSelectedArticle(article);
     setSelectedMeasure('');
     setSelectedPackSize('');
+    setFormScanned(false);
   };
   const handleMeasureSelect = (measure: string) => {
     setSelectedMeasure(measure);
     setSelectedPackSize('');
+    setFormScanned(false);
+  };
+  const handlePackSizeSelect = (packSize: string) => {
+    setSelectedPackSize(packSize);
+    setFormScanned(false);
   };
 
   const isFormComplete = !!(
@@ -342,7 +427,8 @@ export default function OrdersScreen() {
     selectedArticle &&
     selectedMeasure &&
     selectedPackSize &&
-    isValidQuantity(quantity)
+    isValidQuantity(quantity) &&
+    orderNumber.trim()
   );
 
   const isFormDirty = !!(
@@ -351,7 +437,8 @@ export default function OrdersScreen() {
     selectedArticle ||
     selectedMeasure ||
     selectedPackSize ||
-    quantity
+    quantity ||
+    orderNumber.trim()
   );
 
   const resetForm = () => {
@@ -362,6 +449,9 @@ export default function OrdersScreen() {
     setSelectedPackSize('');
     setQuantity('');
     setUnit('shrinks');
+    setOrderNumber('');
+    setBarcodeTipDismissed(false);
+    setFormScanned(false);
   };
 
   const addOrUpdateRow = () => {
@@ -378,6 +468,8 @@ export default function OrdersScreen() {
       packSize: selectedPackSize,
       quantity,
       unit,
+      orderNumber: orderNumber.trim(),
+      scanned: formScanned,
     };
     setRows((prev) => (editingId ? prev.map((r) => (r.id === editingId ? row : r)) : [...prev, row]));
     setEditingId(null);
@@ -395,6 +487,8 @@ export default function OrdersScreen() {
     setSelectedPackSize(r.packSize);
     setQuantity(r.quantity);
     setUnit(r.unit);
+    setOrderNumber(r.orderNumber ?? '');
+    setFormScanned(r.scanned ?? false);
     setEditingId(id);
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   };
@@ -458,6 +552,8 @@ export default function OrdersScreen() {
         pack_size: Number(row.packSize),
         quantity: Number(row.quantity),
         unit: row.unit,
+        order_number: row.orderNumber,
+        scanned: row.scanned ?? false,
       };
       try {
         const { error } = await supabase.from('orders').insert(record);
@@ -573,6 +669,63 @@ export default function OrdersScreen() {
           </View>
         </View>
 
+        {/* Scan barcode shortcut */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => setScannerOpen(true)}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            backgroundColor: alpha(T.cyan, 0.12),
+            borderColor: alpha(T.cyan, 0.4),
+            borderWidth: 1,
+            borderRadius: 14,
+            paddingVertical: 12,
+            paddingHorizontal: 14,
+            marginBottom: 16,
+          }}
+        >
+          <Text style={{ color: T.cyan, fontSize: 18 }}>⊞</Text>
+          <Text style={{ color: T.cyan, fontSize: 14, fontWeight: '700' }}>Scan barcode to autofill</Text>
+        </TouchableOpacity>
+
+        {showBarcodeTip && (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              backgroundColor: alpha(T.orange, 0.14),
+              borderColor: alpha(T.orange, 0.45),
+              borderWidth: 1,
+              borderRadius: 12,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              marginBottom: 14,
+            }}
+          >
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setScannerOpen(true)}
+              style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+            >
+              <Text style={{ fontSize: 16 }}>💡</Text>
+              <Text style={{ color: T.orange, fontSize: 12.5, fontWeight: '600', flex: 1 }}>
+                This product has a barcode. Tap to scan and autofill the rest.
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setBarcodeTipDismissed(true)}
+              hitSlop={8}
+              style={{ paddingHorizontal: 4, paddingVertical: 2 }}
+            >
+              <Text style={{ color: T.orange, fontSize: 16, fontWeight: '700' }}>×</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {editingId && (
           <View
             style={{
@@ -641,7 +794,7 @@ export default function OrdersScreen() {
           label="Pack size"
           items={packSizes}
           selected={selectedPackSize}
-          onSelect={setSelectedPackSize}
+          onSelect={handlePackSizeSelect}
           placeholder="Select pack size…"
           disabled={!selectedMeasure}
           scrollRef={scrollRef}
@@ -682,6 +835,30 @@ export default function OrdersScreen() {
               { value: 'cases', label: 'Cases' },
             ]}
             activeTone={T.orange}
+          />
+        </View>
+
+        {/* Order number */}
+        <View style={{ marginBottom: 14 }}>
+          <FieldLabel>Order #</FieldLabel>
+          <TextInput
+            value={orderNumber}
+            onChangeText={setOrderNumber}
+            placeholder="Enter order number…"
+            placeholderTextColor={T.dimmer}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            maxLength={40}
+            style={{
+              backgroundColor: T.card2,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: T.line,
+              paddingHorizontal: 14,
+              paddingVertical: 14,
+              color: T.ink,
+              fontSize: 15,
+            }}
           />
         </View>
 
@@ -747,6 +924,7 @@ export default function OrdersScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: T.ink, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
                       {r.brand} · {r.article}
+                      {r.orderNumber ? `  [#${r.orderNumber}]` : ''}
                     </Text>
                     <Text style={{ color: T.dim, fontSize: 11.5, marginTop: 2 }} numberOfLines={1}>
                       {r.measure} · pack {r.packSize} · {r.quantity} {r.unit}
@@ -800,6 +978,7 @@ export default function OrdersScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: T.ink, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
                       {r.brand} · {r.article_description}
+                      {r.order_number ? `  [#${r.order_number}]` : ''}
                     </Text>
                     <Text style={{ color: T.dim, fontSize: 11.5, marginTop: 2 }} numberOfLines={1}>
                       {r.measure} · pack {r.pack_size} · {r.quantity} {r.unit}
@@ -845,6 +1024,12 @@ export default function OrdersScreen() {
           style={{ flex: 1 }}
         />
       </View>
+
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={handleScanned}
+      />
     </View>
   );
 }

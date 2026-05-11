@@ -55,3 +55,72 @@ export function isValidQuantity(qty: string): boolean {
   const n = Number(qty);
   return Number.isInteger(n) && n >= 0 && n <= QUANTITY_MAX;
 }
+
+// --- Date input helpers (expiry date field) ---
+// Stored as Date in app state, sent to Supabase as YYYY-MM-DD.
+// Displayed and typed as DD/MM/YYYY (en-ZA convention).
+
+/** Format a Date as DD/MM/YYYY for display in the input field. */
+export function formatDateDDMMYYYY(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+/**
+ * Live-format raw input as the user types: strip non-digits, insert "/"
+ * separators after day and month. Caps at DDMMYYYY (8 digits, 10 chars).
+ */
+export function formatExpiryInput(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+
+function buildValidDate(y: number, mo: number, da: number): Date | null {
+  if (y < 1900 || y > 2100) return null;
+  if (mo < 1 || mo > 12) return null;
+  if (da < 1 || da > 31) return null;
+  const d = new Date(y, mo - 1, da);
+  // Reject rollovers like Feb 30 → Mar 2.
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) return null;
+  return d;
+}
+
+/**
+ * Parse a typed expiry value. Accepts DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY,
+ * DD/MM/YY (assumed 20YY), and ISO YYYY-MM-DD. Returns null if the value
+ * is incomplete, malformed, or not a real calendar date.
+ */
+export function parseExpiryDate(s: string): Date | null {
+  const trimmed = s.trim();
+  if (!trimmed) return null;
+
+  // ISO: YYYY-MM-DD
+  let m = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return buildValidDate(+m[1], +m[2], +m[3]);
+
+  // DD/MM/YYYY or DD/MM/YY (also accepts - or . as separator)
+  m = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (m) {
+    let y = +m[3];
+    if (y < 100) y += 2000;
+    return buildValidDate(y, +m[2], +m[1]);
+  }
+
+  // Bare digits: DDMMYYYY or DDMMYY (no separators yet)
+  m = trimmed.match(/^(\d{2})(\d{2})(\d{2}|\d{4})$/);
+  if (m) {
+    let y = +m[3];
+    if (y < 100) y += 2000;
+    return buildValidDate(y, +m[2], +m[1]);
+  }
+
+  return null;
+}
+
+/** Format a Date as YYYY-MM-DD for storage / sending to Supabase. */
+export function formatDateISO(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}

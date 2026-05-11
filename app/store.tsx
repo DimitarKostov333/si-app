@@ -28,7 +28,14 @@ import { enqueue, flushQueue, getQueuedRowsForAuditWithIds, removeQueueItemById 
 import { getRealAuditId } from '../lib/temp-id-map';
 import { getCurrentUser } from '../lib/auth';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
-import { digitsOnly, isValidQuantity, QUANTITY_MAX_DIGITS } from '../lib/validation';
+import {
+  digitsOnly,
+  isValidQuantity,
+  QUANTITY_MAX_DIGITS,
+  formatDateDDMMYYYY,
+  formatExpiryInput,
+  parseExpiryDate,
+} from '../lib/validation';
 import { T, alpha } from '../lib/tokens';
 import Dropdown from '../components/Dropdown';
 import FieldLabel from '../components/rep/FieldLabel';
@@ -45,6 +52,7 @@ type StockRow = {
   unit: 'shrinks' | 'cases';
   priceUpdated: boolean;
   expiryDate: string | null;
+  scanned: boolean;
 };
 
 function newLocalId(): string {
@@ -116,12 +124,16 @@ export default function StoreScreen() {
   const [unit, setUnit] = useState<'shrinks' | 'cases'>('shrinks');
   const [priceUpdated, setPriceUpdated] = useState(false);
   const [expiryDate, setExpiryDate] = useState<Date | null>(null);
+  const [expiryText, setExpiryText] = useState('');
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [formScanned, setFormScanned] = useState(false);
   const [rows, setRows] = useState<StockRow[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [barcodedProductIds, setBarcodedProductIds] = useState<Set<string>>(new Set());
+  const [barcodeTipDismissed, setBarcodeTipDismissed] = useState(false);
   type CapturedRow = {
     __source: 'queue' | 'server';
     __id: string; // queue id (string uuid-ish) or server pk (string from bigint)
@@ -134,6 +146,7 @@ export default function StoreScreen() {
     unit?: string;
     price_updated?: boolean;
     expiry_date?: string | null;
+    scanned?: boolean;
   };
   const [pendingSubmitted, setPendingSubmitted] = useState<CapturedRow[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -234,7 +247,11 @@ export default function StoreScreen() {
         if (composer.quantity) setQuantity(composer.quantity);
         if (composer.unit) setUnit(composer.unit);
         if (typeof composer.priceUpdated === 'boolean') setPriceUpdated(composer.priceUpdated);
-        if (composer.expiryDate) setExpiryDate(new Date(composer.expiryDate));
+        if (composer.expiryDate) {
+          const d = new Date(composer.expiryDate);
+          setExpiryDate(d);
+          setExpiryText(formatDateDDMMYYYY(d));
+        }
         if (savedRows.length) setRows(savedRows);
       })
       .catch(() => {});
@@ -282,6 +299,34 @@ export default function StoreScreen() {
       .finally(() => setLoadingProducts(false));
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from('product_barcodes')
+      .select('product_id')
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        setBarcodedProductIds(new Set(data.map((r: any) => r.product_id)));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const cascadeProductHasBarcode = useMemo(() => {
+    if (!selectedBrand || barcodedProductIds.size === 0) return false;
+    return products.some((p) => {
+      if (p.brand !== selectedBrand) return false;
+      if (selectedType && p.type !== selectedType) return false;
+      if (selectedArticle && p.article_description !== selectedArticle) return false;
+      if (selectedMeasure && p.measure !== selectedMeasure) return false;
+      if (selectedPackSize && String(p.pack_size) !== selectedPackSize) return false;
+      return barcodedProductIds.has(p.id);
+    });
+  }, [products, barcodedProductIds, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize]);
+
+  const showBarcodeTip = cascadeProductHasBarcode && !barcodeTipDismissed && !editingId;
+
   const brands = useMemo(() => uniqueBrands(products), [products]);
   const types = useMemo(() => typesForBrand(products, selectedBrand), [products, selectedBrand]);
   const articles = useMemo(() => articlesFor(products, selectedBrand, selectedType), [products, selectedBrand, selectedType]);
@@ -297,21 +342,29 @@ export default function StoreScreen() {
     setSelectedArticle('');
     setSelectedMeasure('');
     setSelectedPackSize('');
+    setFormScanned(false);
   };
   const handleTypeSelect = (type: string) => {
     setSelectedType(type);
     setSelectedArticle('');
     setSelectedMeasure('');
     setSelectedPackSize('');
+    setFormScanned(false);
   };
   const handleArticleSelect = (article: string) => {
     setSelectedArticle(article);
     setSelectedMeasure('');
     setSelectedPackSize('');
+    setFormScanned(false);
   };
   const handleMeasureSelect = (measure: string) => {
     setSelectedMeasure(measure);
     setSelectedPackSize('');
+    setFormScanned(false);
+  };
+  const handlePackSizeSelect = (packSize: string) => {
+    setSelectedPackSize(packSize);
+    setFormScanned(false);
   };
 
   const isFormComplete = !!(
@@ -344,7 +397,10 @@ export default function StoreScreen() {
     setUnit('shrinks');
     setPriceUpdated(false);
     setExpiryDate(null);
+    setExpiryText('');
     setShowDatePicker(false);
+    setBarcodeTipDismissed(false);
+    setFormScanned(false);
   };
 
   const addOrUpdateRow = () => {
@@ -363,6 +419,7 @@ export default function StoreScreen() {
       unit,
       priceUpdated,
       expiryDate: expiryDate ? expiryDate.toISOString() : null,
+      scanned: formScanned,
     };
     setRows((prev) => (editingId ? prev.map((r) => (r.id === editingId ? row : r)) : [...prev, row]));
     setEditingId(null);
@@ -381,7 +438,8 @@ export default function StoreScreen() {
     setQuantity(r.quantity);
     setUnit(r.unit);
     setPriceUpdated(r.priceUpdated);
-    setExpiryDate(r.expiryDate ? new Date(r.expiryDate) : null);
+    setExpiry(r.expiryDate ? new Date(r.expiryDate) : null);
+    setFormScanned(r.scanned ?? false);
     setEditingId(id);
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   };
@@ -431,6 +489,7 @@ export default function StoreScreen() {
     setUnit((row.unit as 'shrinks' | 'cases') ?? 'shrinks');
     setPriceUpdated(!!row.price_updated);
     setExpiryDate(row.expiry_date ? new Date(row.expiry_date) : null);
+    setFormScanned(!!row.scanned);
     setEditingId(null);
     setRefreshTick((t) => t + 1);
     scrollRef.current?.scrollTo({ y: 0, animated: true });
@@ -457,13 +516,24 @@ export default function StoreScreen() {
     ]);
   };
 
+  const setExpiry = (date: Date | null) => {
+    setExpiryDate(date);
+    setExpiryText(date ? formatDateDDMMYYYY(date) : '');
+  };
+
+  const onExpiryTextChange = (raw: string) => {
+    const formatted = formatExpiryInput(raw);
+    setExpiryText(formatted);
+    setExpiryDate(parseExpiryDate(formatted));
+  };
+
   const openExpiryPicker = () => {
     if (Platform.OS === 'android') {
       DateTimePickerAndroid.open({
         value: expiryDate ?? new Date(),
         mode: 'date',
         onChange: (event, date) => {
-          if (event.type === 'set' && date) setExpiryDate(date);
+          if (event.type === 'set' && date) setExpiry(date);
         },
       });
       return;
@@ -471,10 +541,27 @@ export default function StoreScreen() {
     setShowDatePicker(true);
   };
 
-  const handleScanned = (code: string) => {
+  const handleScanned = async (code: string) => {
     const trimmed = code.trim();
-    const match = products.find((p) => p.pnp_article_no === trimmed || p.supplier_product_code === trimmed);
     setScannerOpen(false);
+
+    let match = products.find((p) => p.pnp_article_no === trimmed || p.supplier_product_code === trimmed);
+
+    if (!match) {
+      try {
+        const { data } = await supabase
+          .from('product_barcodes')
+          .select('product_id')
+          .eq('barcode', trimmed)
+          .maybeSingle();
+        if (data?.product_id) {
+          match = products.find((p) => p.id === data.product_id);
+        }
+      } catch {
+        // Network failure — fall through to the no-match alert below.
+      }
+    }
+
     if (!match) {
       Alert.alert('No match', `No product found for code "${trimmed}".`);
       return;
@@ -484,6 +571,7 @@ export default function StoreScreen() {
     setSelectedArticle(match.article_description);
     setSelectedMeasure(match.measure);
     setSelectedPackSize(String(match.pack_size));
+    setFormScanned(true);
   };
 
   const handleClearForm = () => {
@@ -548,6 +636,7 @@ export default function StoreScreen() {
         unit: row.unit,
         price_updated: row.priceUpdated,
         expiry_date: row.expiryDate ? row.expiryDate.split('T')[0] : null,
+        scanned: row.scanned ?? false,
       };
       try {
         const { error } = await supabase.from('stock_on_hand').insert(record);
@@ -666,6 +755,41 @@ export default function StoreScreen() {
           <Text style={{ color: T.cyan, fontSize: 14, fontWeight: '700' }}>Scan barcode to autofill</Text>
         </TouchableOpacity>
 
+        {showBarcodeTip && (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              backgroundColor: alpha(T.orange, 0.14),
+              borderColor: alpha(T.orange, 0.45),
+              borderWidth: 1,
+              borderRadius: 12,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              marginBottom: 14,
+            }}
+          >
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setScannerOpen(true)}
+              style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+            >
+              <Text style={{ fontSize: 16 }}>💡</Text>
+              <Text style={{ color: T.orange, fontSize: 12.5, fontWeight: '600', flex: 1 }}>
+                This product has a barcode. Tap to scan and autofill the rest.
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setBarcodeTipDismissed(true)}
+              hitSlop={8}
+              style={{ paddingHorizontal: 4, paddingVertical: 2 }}
+            >
+              <Text style={{ color: T.orange, fontSize: 16, fontWeight: '700' }}>×</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {editingId && (
           <View
             style={{
@@ -734,7 +858,7 @@ export default function StoreScreen() {
           label="Pack size"
           items={packSizes}
           selected={selectedPackSize}
-          onSelect={setSelectedPackSize}
+          onSelect={handlePackSizeSelect}
           placeholder="Select pack size…"
           disabled={!selectedMeasure}
           scrollRef={scrollRef}
@@ -795,29 +919,47 @@ export default function StoreScreen() {
         {/* Expiry date */}
         <View style={{ marginBottom: 14 }}>
           <FieldLabel>Expiry date</FieldLabel>
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={openExpiryPicker}
+          <View
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 10,
+              gap: 8,
               backgroundColor: T.card2,
               borderRadius: 14,
               borderWidth: 1,
-              borderColor: T.line,
-              paddingHorizontal: 14,
-              paddingVertical: 14,
+              borderColor: expiryText && !expiryDate ? T.red : T.line,
+              paddingLeft: 14,
+              paddingRight: 4,
             }}
           >
             <Text style={{ color: T.cyan, fontSize: 18 }}>◷</Text>
-            <Text style={{ color: expiryDate ? T.ink : T.dimmer, fontSize: 15, flex: 1 }}>
-              {expiryDate
-                ? expiryDate.toLocaleDateString('en-ZA', { year: 'numeric', month: 'long', day: 'numeric' })
-                : 'Select expiry date…'}
+            <TextInput
+              value={expiryText}
+              onChangeText={onExpiryTextChange}
+              placeholder="DD/MM/YYYY"
+              placeholderTextColor={T.dimmer}
+              keyboardType="number-pad"
+              maxLength={10}
+              style={{
+                flex: 1,
+                color: T.ink,
+                fontSize: 15,
+                paddingVertical: 14,
+              }}
+            />
+            <TouchableOpacity
+              onPress={openExpiryPicker}
+              hitSlop={8}
+              style={{ paddingHorizontal: 10, paddingVertical: 10 }}
+            >
+              <Text style={{ color: T.cyan, fontSize: 14, fontWeight: '700' }}>📅</Text>
+            </TouchableOpacity>
+          </View>
+          {expiryText && !expiryDate && (
+            <Text style={{ color: T.red, fontSize: 11.5, marginTop: 6, marginLeft: 4 }}>
+              Enter a real date as DD/MM/YYYY (e.g. 31/12/2026).
             </Text>
-            <Text style={{ color: T.dimmer }}>▾</Text>
-          </TouchableOpacity>
+          )}
 
           {Platform.OS === 'ios' && showDatePicker && (
             <DateTimePicker
@@ -825,7 +967,7 @@ export default function StoreScreen() {
               mode="date"
               display="inline"
               onChange={(event, date) => {
-                if (event.type === 'set' && date) setExpiryDate(date);
+                if (event.type === 'set' && date) setExpiry(date);
                 setShowDatePicker(false);
               }}
             />

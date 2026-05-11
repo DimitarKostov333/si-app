@@ -1,0 +1,94 @@
+xlsm_row,brand_form,fragrance,size,xlsm_description,unit_barcode,pack_barcode,case_barcode,verdict
+3,body_wash,beenatural,60ml,"Bee Natural Body Wash 60ml",6009880066858,16009880066855,26009880066852,UNMATCHED
+4,body_wash,nourishflourish,60ml,"Nourish & Flourish Body Wash 60ml",6009880361885,16009880361882,26009880361889,UNMATCHED
+14,body_wash,seventhheaven,700ml,"NEW Seventh Heaven Body Wash 700ml",6009711510208,16009711510205,26009711510202,UNMATCHED
+15,body_wash,tranquilitea,700ml,"NEW Tranquilitea Body Wash 700ml",6009711510154,16009711510151,26009711510158,UNMATCHED
+16,body_wash,nourishflourish,600ml,"Nourish & Flourish Body Wash 600ml",6009880361007,16009880361004,26009880361001,UNMATCHED
+17,body_wash,beenatural doy,600ml,"Bee Natural Body Wash Doy 600ml",6009880361113,16009880361110,26009880361117,UNMATCHED
+18,body_wash,extracarerepair doy,600ml,"Extra Care & Repair Body Wash Doy 600ml",6009880361120,16009880361127,26009880361124,UNMATCHED
+19,body_wash,rockrooibos doy,600ml,"Rock 'n Rooibos Body Wash Doy 600ml",6009880361632,16009880361639,26009880361636,UNMATCHED
+20,foam_bath,beenatural,500ml,"Bee Natural Foam Bath 500ml",6009803296010,16009803296017,26009803296014,UNMATCHED
+24,foam_bath,peachesclean,1300ml,"Peaches & Clean Foam Bath 1.3L",6009880995806,16009880995803,,UNMATCHED
+25,foam_bath,creamcometrue,1300ml,"A Cream Come True Foam Bath 1.3L",6009711510598,16009711510595,,UNMATCHED
+33,hand_wash,hygienehero,500ml,"Hygiene Hero Hand Wash 500ml",6009880995509,16009880995506,26009880995503,UNMATCHED
+34,hand_wash,domesticgoddess,500ml,"Domestic Goddess Hand Wash 500ml",6009880066964,16009880066961,26009880066968,UNMATCHED
+35,hand_wash,beenatural doy,450ml,"Bee Natural Hand Wash Doy 450ml",6009880066421,16009880066428,26009880066425,UNMATCHED
+36,hand_wash,goodhands doy,450ml,"In Good Hands Hand Wash Doy 450ml",6009880066414,16009880066411,26009880066418,UNMATCHED
+37,hand_wash,naturenurture doy,450ml,"Nature Nurture Hand Wash Doy 450ml",6009880361731,16009880361738,26009880361735,UNMATCHED
+38,hand_wash,hygienehero doy,450ml,"Hygiene Hero Hand Wash Doy 450ml",6009880995516,16009880995513,26009880995510,UNMATCHED
+39,hand_wash,beenatural,1000ml,"Bee Natural Hand Wash 1L",6009880995431,219,,UNMATCHED
+40,hand_wash,goodhands,1000ml,"In Good Hands Hand Wash 1L",6009880995424,220,,UNMATCHED
+41,hand_wash,naturenurture,1000ml,"Nature Nurture Hand Wash 1L",6009880995448,221,,UNMATCHED
+42,hand_wash,hygienehero,1000ml,"Hygiene Hero Hand Wash 1L",6009711510000,16009711510007,,UNMATCHED
+43,body_lotion,beenatural,60ml,"Bee Natural Body Lotion 60ml",6009880066872,16009880066879,26009880066876,UNMATCHED
+44,body_lotion,extracarerepair,60ml,"Extra Care & Repair Body Lotion 60ml",6009880066889,16009880066886,26009880066883,UNMATCHED
+47,body_lotion,glowagain,360ml,"Here We Glow Again Body Lotion 360ml",6009880361557,16009880361554,26009880361551,UNMATCHED
+49,body_lotion,rockrooibos,360ml,"Rock 'n Rooibos Body Lotion 360ml",6009803296454,16009803296451,26009803296458,UNMATCHED
+50,body_lotion,nourishflourish,700ml,"Nourish & Flourish Body Lotion 700ml",6009880361625,16009880361622,26009880361629,UNMATCHED
+54,body_butter,beenatural,250ml,"Bee Natural Body Butter 250ml",6009880995769,16009880995766,26009880995763,UNMATCHED
+55,body_butter,cocoa,250ml,"Cocoa Body Butter 250ml",6009711510390,16009711510397,26009711510394,UNMATCHED
+56,body_butter,nourishflourish,250ml,"Nourish & Flourish Body Butter 250ml",6009880995783,16009880995780,26009880995787,UNMATCHED
+57,body_cream,beenatural,450ml,"Bee Natural Body Cream 450ml",6009880066148,16009880066145,26009880066142,UNMATCHED
+58,body_cream,extracarerepair,450ml,"Extra Care & Repair Body Cream 450ml",6009880066155,16009880066152,26009880066159,UNMATCHED
+59,body_cream,rockrooibos,450ml,"Rock 'n Rooibos Body Cream 450ml",6009880066162,16009880066169,26009880066166,UNMATCHED
+62,hand_cream,rockrooibos,75ml,"Rock 'n Rooibos Hand Cream 75ml",6009880361533,16009880361530,26009880361537,UNMATCHED
+63,hand_cream,nourishflourish,75ml,"Nourish & Flourish Hand Cream 75ml",6009880361809,16009880361806,26009880361803,UNMATCHED
+65,hand_cream,extracarerepair,75ml,"Extra Care & Repair Hand Cream 75ml",6009711510123,16009711510120,26009711510127,UNMATCHED
+66,hand_lotion,beenatural,200ml,"Bee Natural Hand Lotion 200ml",6009880066032,16009880066039,26009880066036,UNMATCHED
+67,hand_sanitizer,hygienehero,60ml,"Hygiene Hero Hand Sanitizer 60ml",6009803296201,16009803296208,26009803296205,UNMATCHED
+69,hand_sanitizer,freshenup waterless hand spray,100ml,"Freshen Up Waterless Hand Cleanser Sanitizer Spray 100ml",6009880995455,16009880995452,26009880995459,UNMATCHED
+70,hand_sanitizer,hygienehero waterless hand spray,100ml,"Hygiene Hero Waterless Hand Cleanser Sanitizer Spray 100ml",6009880995462,16009880995469,26009880995466,UNMATCHED
+71,soap,nourishflourish soap,150g,"Nourish & Flourish Soap 150g",6009803296157,26009803296157,,UNMATCHED
+72,soap,beenatural soap,150g,"Bee Natural Glycerine Soap 150g",6009803296188,241,,UNMATCHED
+73,soap,berrynice soap,150g,"Berry Nice Glycerine Soap 150g",6009803296973,242,,UNMATCHED
+79,body_mist,berrynice,100ml,"Berry Nice Fragranced Body Mist 100ml",6009880995042,16009880995049,26009880995046,UNMATCHED
+80,body_mist,glowup,100ml,"Glow Up Fragranced Body Mist 100ml",6009711510246,16009711510243,26009711510240,UNMATCHED
+81,body_mist,cherryblossom,100ml,"Cherry Blossom Body Mist 100ml",6009711510383,16009711510380,26009711510387,UNMATCHED
+82,cleansing_wash,naturenurture,150ml,"Nature Nurture Cleansing Wash 150ml",6009880361199,247,,UNMATCHED
+83,exfoliating_wash,naturenurture,150ml,"Nature Nurture Exfoliating Wash 150ml",6009880361229,248,,UNMATCHED
+85,gel_cream,naturenurture,50ml,"Nature Nurture Gel Cream 50ml",6009880995356,289,,UNMATCHED
+86,toner,beenatural,200ml,"Bee Natural Toner 200ml",6009880995479,16009711510243,26009711510240,UNMATCHED
+87,cleansing_wash,beenatural,150ml,"Bee Natural Cleansing Wash 150ml",6009880361236,16009711510380,26009711510387,UNMATCHED
+88,make_up_remover,beenatural,150ml,"Bee Natural Make Up Remover 150ml",6009880361243,250,,UNMATCHED
+89,day_cream,beenatural,50ml,"Bee Natural Day Cream 50ml",6009880361250,251,,UNMATCHED
+90,night_cream,beenatural,50ml,"Bee Natural Night Cream 50ml",6009880361267,16009880361264,,UNMATCHED
+91,cleansing_wash,extracarerepair,150ml,"Extra Care & Repair Cleansing Wash 150ml",6009880361274,252,,UNMATCHED
+92,day_cream,extracarerepair,50ml,"Extra Care & Repair Day Cream 50ml",6009880361298,253,,UNMATCHED
+93,night_cream,extracarerepair,50ml,"Extra Care & Repair Night Cream 50ml",6009880361304,254,,UNMATCHED
+95,shampoo,beenatural,60ml,"Bee Natural Shampoo 60ml",6009880361700,16009880361707,26009880361704,UNMATCHED
+96,conditioner,beenatural,60ml,"Bee Natural Conditioner 60ml",6009880361717,16009880361714,26009880361711,UNMATCHED
+97,shampoo,extracarerepair,60ml,"Extra Care & Repair Shampoo 60ml",6009880361755,16009880361745,26009880361742,UNMATCHED
+98,conditioner,extracarerepair,60ml,"Extra Care & Repair Conditioner 60ml",6009880361748,16009880361752,26009880361759,UNMATCHED
+104,hair_serum,beenatural hair,100ml,"Bee Natural Hair Serum 100ml",6009880995257,16009880995254,26009880995251,UNMATCHED
+105,hair_serum,extracarerepair hair,100ml,"Extra Care & Repair Hair Serum 100ml",6009880995240,16009880995247,26009880995244,UNMATCHED
+106,hand_cream,coconut,60ml,"Spa Coconut Hand Cream 60ml",6009880066803,16009880066800,26009880066807,UNMATCHED
+107,body_wash,coconut,700ml,"Spa Coconut Body Wash 700ml",6009880361083,16009880361080,26009880361087,UNMATCHED
+108,hand_set,coconut duo,,"Spa Coconut Hand Set DUO",6009880361830,16009880361837,26009880361834,UNMATCHED
+109,soak,coconut,700g,"Spa Coconut Soak 700g",6009880995233,16009880995230,26009880995237,UNMATCHED
+110,hand_cream,argan,60ml,"Spa Argan Hand Cream 60ml",6009880066759,16009880066756,26009880066753,UNMATCHED
+111,body_mist,argan pillow mist,100ml,"Spa Argan Pillow Mist 100ml",6009880066766,16009880066763,26009880066760,UNMATCHED
+112,body_cream,argan,350ml,"Spa Argan Body Cream 350ml",6009880066742,16009880066749,26009880066746,UNMATCHED
+113,foam_bath,argan,500ml,"Spa Argan Foam Bath 500ml",6009880361823,16009880361820,26009880361827,UNMATCHED
+114,body_lotion,argan,625ml,"Spa Argan Body Lotion 625ml",6009880361090,16009880361097,26009880361094,UNMATCHED
+115,body_wash,argan,700ml,"Spa Argan Body Wash 700ml",6009880361076,16009880361073,26009880361070,UNMATCHED
+120,roll_on,coolascotton,50ml,"Cool As Cotton Roll On 50ml",6009880066391,16009880066398,26009880066395,UNMATCHED
+123,tissue_oil,nourishflourish,50ml,"Nourish & Flourish Tissue Oil 50ml",6009711510369,16009711510366,,UNMATCHED
+124,tissue_oil,nourishflourish,100ml,"Nourish & Flourish Tissue Oil 100ml",6009711510376,16009711510373,,UNMATCHED
+126,tissue_oil,extracarerepair,100ml,"Extra Care & Repair Tissue Oil 100ml",6009880995172,16009880995179,,UNMATCHED
+127,,beenatural foot spray,100ml,"Bee Natural Foot Spray 100ml",6009880995196,16009880995193,26009880995190,UNMATCHED
+129,,beenatural foot cream,100ml,"Bee Natural Foot Cream 100ml",6009880995189,16009880995186,26009880995183,UNMATCHED
+130,,beenatural heel balm,100ml,"Bee Natural Heel Balm 100ml",6009880995202,16009880995209,26009880995206,UNMATCHED
+131,foot_scrub,beenatural,200ml,"Bee Natural Foot Scrub 200ml",6009880995790,16009880995797,26099880995794,UNMATCHED
+132,,naturenurture clay mask duo,200ml,"Nature Nurture Clay Mask Duo 200ml",6009880995653,285,,UNMATCHED
+133,body_mist,pack beenatural cherryblossom,,"Banded Body Mist Pack ( Bee Natural/ Cherry Blossom)",6009711510550,16009711510557,26009711510554,BUNDLE
+134,body_mist,pack rockrooibos veryvanilla,,"Banded Body Mist Pack ( Rock 'n Rooibos/ Verry Vanilla)",6009711510567,16009711510564,26009711510561,BUNDLE
+135,hand_cream,pack beenatural glowagain,,"Banded Hand Cream Pack ( Bee Natural/ Here We Glow Again)",6009711510574,16009711510571,26009711510578,BUNDLE
+136,hand_cream,pack extracarerepair nourishflourish,,"Banded Hand Cream Pack ( Exxtra Care & Repair/ Nourish & Flourish)",6009711510581,16009711510588,26009711510585,BUNDLE
+137,body_wash,beagoodsport mens,700ml,"Be A Good Sport Mens Body Wash 700ml",6009711510918,16009711510915,26009711510912,UNMATCHED
+138,body_wash,hydraboost mens,700ml,"Hydra Boost Mens Body Wash 700ml",6009711510956,16009711510953,26009711510950,UNMATCHED
+139,body_lotion,beagoodsport mens,360ml,"Be A Good Sport Mens Body Lotion 360ml",6009711510901,16009711510908,26009711510905,UNMATCHED
+140,body_lotion,hydraboost mens,360ml,"Hydra Boost Mens Body Lotion 360ml",6009711510949,16009711510946,26009711510943,UNMATCHED
+141,body_cream,beagoodsport mens,450ml,"Be A Good Sport Mens Body Cream 450ml",6009711510925,16009711510922,26009711510929,UNMATCHED
+142,body_cream,hydraboost mens,450ml,"Hydra Boost Mens Body Cream 450ml",6009711510963,16009711510960,26009711510967,UNMATCHED
+143,cologne,beagoodsport mens spray,150ml,"Be A Good Sport Mens Cologne Spray 150ml",6009711510932,16009711510939,26009711510936,UNMATCHED
+144,cologne,fullforce mens spray,150ml,"Full Force Mens Cologne Spray 150ml",6009711510970,16009711510977,26009711510974,UNMATCHED

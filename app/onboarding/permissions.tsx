@@ -12,6 +12,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
+import { Camera } from 'expo-camera';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { markOnboardingComplete, setBiometricEnabled } from '../../lib/onboarding';
 import { T, alpha } from '../../lib/tokens';
@@ -42,7 +43,7 @@ export default function OnboardingPermissionsScreen() {
 
   const requestMedia = async () => {
     setMediaState('busy');
-    const cam = await ImagePicker.requestCameraPermissionsAsync();
+    const cam = await Camera.requestCameraPermissionsAsync();
     const lib = await ImagePicker.requestMediaLibraryPermissionsAsync();
     const ok = cam.status === 'granted' && lib.status === 'granted';
     setMediaState(ok ? 'granted' : 'denied');

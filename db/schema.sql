@@ -58,7 +58,8 @@ alter table public.stock_on_hand
   add column if not exists audit_id bigint references public.audits(id) on delete set null;
 
 alter table public.orders
-  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+  add column if not exists audit_id bigint references public.audits(id) on delete set null,
+  add column if not exists order_number text;
 
 alter table public.competitor_activity
   add column if not exists audit_id bigint references public.audits(id) on delete set null;
@@ -74,6 +75,26 @@ create index if not exists orders_audit_idx              on public.orders(audit_
 create index if not exists competitor_activity_audit_idx on public.competitor_activity(audit_id);
 create index if not exists in_store_activity_audit_idx   on public.in_store_activity(audit_id);
 create index if not exists trade_evaluation_audit_idx    on public.trade_evaluation(audit_id);
+
+-- 3a. Product barcodes (GS1 unit / pack / case GTINs).
+--     One row per scannable code; multiple codes can point to the same product.
+create table if not exists public.product_barcodes (
+  id uuid primary key default gen_random_uuid(),
+  product_id uuid not null references public.products(id) on delete cascade,
+  barcode text not null,
+  kind text not null check (kind in ('unit','pack','case')),
+  created_at timestamptz not null default now(),
+  unique (barcode)
+);
+create index if not exists product_barcodes_product_idx on public.product_barcodes(product_id);
+
+alter table public.product_barcodes enable row level security;
+drop policy if exists "Authenticated users can read product barcodes" on public.product_barcodes;
+create policy "Authenticated users can read product barcodes"
+  on public.product_barcodes
+  for select
+  to authenticated
+  using (true);
 
 -- 4. Storage buckets for photo uploads (used by in-store-activity and competitor-activity).
 insert into storage.buckets (id, name, public)
