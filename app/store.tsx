@@ -27,6 +27,7 @@ import { supabase } from '../lib/supabase';
 import { enqueue, flushQueue, getQueuedRowsForAuditWithIds, removeQueueItemById } from '../lib/offline-queue';
 import { getRealAuditId } from '../lib/temp-id-map';
 import { getCurrentUser } from '../lib/auth';
+import { setAuditOrderNumber } from '../lib/audits';
 import { setAuditStep, getFormDraft, setFormDraft, clearFormDraft } from '../lib/audit-progress';
 import {
   digitsOnly,
@@ -122,6 +123,7 @@ export default function StoreScreen() {
   const [selectedPackSize, setSelectedPackSize] = useState('');
   const [quantity, setQuantity] = useState('');
   const [unit, setUnit] = useState<'shrinks' | 'cases'>('shrinks');
+  const [orderNumber, setOrderNumber] = useState('');
   const [priceUpdated, setPriceUpdated] = useState(false);
   const [expiryDate, setExpiryDate] = useState<Date | null>(null);
   const [expiryText, setExpiryText] = useState('');
@@ -246,6 +248,7 @@ export default function StoreScreen() {
         if (composer.packSize) setSelectedPackSize(composer.packSize);
         if (composer.quantity) setQuantity(composer.quantity);
         if (composer.unit) setUnit(composer.unit);
+        if (composer.orderNumber) setOrderNumber(composer.orderNumber);
         if (typeof composer.priceUpdated === 'boolean') setPriceUpdated(composer.priceUpdated);
         if (composer.expiryDate) {
           const d = new Date(composer.expiryDate);
@@ -268,6 +271,7 @@ export default function StoreScreen() {
         !selectedPackSize &&
         !quantity &&
         unit === 'shrinks' &&
+        !orderNumber &&
         !priceUpdated &&
         !expiryDate;
       if (composerEmpty && rows.length === 0) {
@@ -282,6 +286,7 @@ export default function StoreScreen() {
             packSize: selectedPackSize,
             quantity,
             unit,
+            orderNumber,
             priceUpdated,
             expiryDate: expiryDate ? expiryDate.toISOString() : null,
           },
@@ -290,7 +295,7 @@ export default function StoreScreen() {
       }
     }, 500);
     return () => clearTimeout(handle);
-  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, priceUpdated, expiryDate, rows]);
+  }, [auditId, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, orderNumber, priceUpdated, expiryDate, rows]);
 
   useEffect(() => {
     getProducts()
@@ -575,8 +580,9 @@ export default function StoreScreen() {
   };
 
   const handleClearForm = () => {
-    if (!isFormDirty && rows.length === 0) {
+    if (!isFormDirty && rows.length === 0 && !orderNumber) {
       resetForm();
+      setOrderNumber('');
       setEditingId(null);
       return;
     }
@@ -590,6 +596,7 @@ export default function StoreScreen() {
         style: 'destructive',
         onPress: () => {
           resetForm();
+          setOrderNumber('');
           setRows([]);
           setEditingId(null);
         },
@@ -598,7 +605,7 @@ export default function StoreScreen() {
   };
 
   const submitAllStock = async (): Promise<boolean> => {
-    if (rows.length === 0) return false;
+    if (rows.length === 0) return true;
     setSubmitting(true);
     const user = await getCurrentUser();
     if (!user) {
@@ -659,13 +666,17 @@ export default function StoreScreen() {
     return true;
   };
 
-  const proceedToOrders = async () => {
+  const proceedToCompetitor = async () => {
     const ok = await submitAllStock();
     if (!ok) return;
+    if (auditId) await setAuditOrderNumber(Number(auditId), orderNumber.trim()).catch(() => {});
     setRows([]);
     setEditingId(null);
     if (auditId) await clearFormDraft(Number(auditId), '/store').catch(() => {});
-    router.push({ pathname: '/orders', params: { storeId, storeName, auditId, auditStartedAt } });
+    router.push({
+      pathname: '/competitor-activity',
+      params: { storeId, storeName, auditId, auditStartedAt },
+    });
   };
 
   const handleDone = () => {
@@ -676,11 +687,7 @@ export default function StoreScreen() {
       );
       return;
     }
-    if (rows.length === 0) {
-      Alert.alert('No SKUs added', 'Add at least one SKU before continuing.');
-      return;
-    }
-    proceedToOrders();
+    proceedToCompetitor();
   };
 
   if (loadingProducts) {
@@ -731,6 +738,30 @@ export default function StoreScreen() {
             <Text style={{ fontSize: 18, fontWeight: '700', color: T.ink, letterSpacing: -0.2 }}>{storeName}</Text>
             <Text style={{ fontSize: 11.5, color: T.dim, marginTop: 2 }}>{tradeChannel ? `Audit · ${tradeChannel}` : 'Audit in progress'}</Text>
           </View>
+        </View>
+
+        {/* Audit-level order # */}
+        <View style={{ marginBottom: 14 }}>
+          <FieldLabel>Order #</FieldLabel>
+          <TextInput
+            value={orderNumber}
+            onChangeText={setOrderNumber}
+            placeholder="Enter order number for this audit…"
+            placeholderTextColor={T.dimmer}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            maxLength={40}
+            style={{
+              backgroundColor: T.card2,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: T.line,
+              paddingHorizontal: 14,
+              paddingVertical: 14,
+              color: T.ink,
+              fontSize: 15,
+            }}
+          />
         </View>
 
         {/* Scan barcode shortcut */}
@@ -1156,14 +1187,14 @@ export default function StoreScreen() {
             flexDirection: 'row',
             gap: 8,
             backgroundColor: '#16A34A',
-            opacity: submitting ? 0.5 : rows.length === 0 ? 0.7 : 1,
+            opacity: submitting ? 0.5 : 1,
           }}
         >
           {submitting ? (
             <ActivityIndicator color="#fff" size="small" />
           ) : (
             <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>
-              {rows.length > 0 ? `Done · ${rows.length} → orders` : 'Done → orders'}
+              {rows.length > 0 ? `Done · ${rows.length} → competitor` : 'Skip → competitor'}
             </Text>
           )}
         </TouchableOpacity>

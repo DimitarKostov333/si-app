@@ -49,6 +49,18 @@ export async function startAudit(
   }
 }
 
+export async function setAuditOrderNumber(auditId: number, orderNumber: string): Promise<void> {
+  const update = { order_number: orderNumber || null };
+  try {
+    const { error } = await supabase.from('audits').update(update).eq('id', auditId);
+    if (error) throw new Error(error.message);
+    log('setAuditOrderNumber.online', { id: auditId });
+  } catch (e: any) {
+    log('setAuditOrderNumber.queued', { id: auditId, error: e?.message });
+    await enqueueDbUpdate('audits', { id: auditId }, update);
+  }
+}
+
 export async function endAudit(auditId: number, startedAt: string): Promise<EndAuditResult> {
   const now = new Date();
   const start = new Date(startedAt);

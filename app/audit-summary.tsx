@@ -23,8 +23,9 @@ import SecondaryButton from '../components/rep/SecondaryButton';
 
 type Counts = {
   stock: number;
-  orders: number;
   photos: number;
+  competitorPhotos: number;
+  inStorePhotos: number;
   competitor: boolean;
   inStore: boolean;
   trade: boolean;
@@ -83,9 +84,8 @@ export default function AuditSummaryScreen() {
 
       // Server counts. Tolerate failure (offline / unresolved temp id):
       // each settles independently and falls back to "nothing here yet".
-      const [stockRes, ordersRes, competitorRes, inStoreRes, tradeRes] = await Promise.allSettled([
+      const [stockRes, competitorRes, inStoreRes, tradeRes] = await Promise.allSettled([
         supabase.from('stock_on_hand').select('id', { count: 'exact', head: true }).eq('audit_id', serverId),
-        supabase.from('orders').select('id', { count: 'exact', head: true }).eq('audit_id', serverId),
         supabase
           .from('competitor_activity')
           .select('photo_1_path, photo_2_path')
@@ -100,7 +100,6 @@ export default function AuditSummaryScreen() {
       ]);
 
       const stock = stockRes.status === 'fulfilled' ? stockRes.value.count ?? 0 : 0;
-      const orders = ordersRes.status === 'fulfilled' ? ordersRes.value.count ?? 0 : 0;
       const competitor = competitorRes.status === 'fulfilled' ? competitorRes.value.data : null;
       const inStore = inStoreRes.status === 'fulfilled' ? inStoreRes.value.data : null;
       const trade = tradeRes.status === 'fulfilled' ? tradeRes.value.data : null;
@@ -120,10 +119,13 @@ export default function AuditSummaryScreen() {
       // Queued (offline-captured) rows still reference the temp id locally.
       const queued = await getQueuedAuditSummary(tempOrReal).catch(() => null);
 
+      const competitorTotal = competitorPhotos + (queued?.competitorPhotos ?? 0);
+      const inStoreTotal = inStorePhotos + (queued?.inStorePhotos ?? 0);
       setCounts({
         stock: stock + (queued?.stock ?? 0),
-        orders: orders + (queued?.orders ?? 0),
-        photos: competitorPhotos + inStorePhotos + (queued?.competitorPhotos ?? 0) + (queued?.inStorePhotos ?? 0),
+        photos: competitorTotal + inStoreTotal,
+        competitorPhotos: competitorTotal,
+        inStorePhotos: inStoreTotal,
         competitor: !!competitor || !!queued?.competitor,
         inStore: !!inStore || !!queued?.inStore,
         trade: !!trade || !!queued?.trade,
@@ -165,12 +167,21 @@ export default function AuditSummaryScreen() {
   const storeBadge = String(storeName ?? '??').slice(0, 2).toUpperCase();
   const stepDone = (ok: boolean) => (ok ? T.lime : T.dimmer);
 
-  const STEPS: Array<{ label: string; ok: boolean }> = counts
+  const photoLabel = (n: number, of: number) =>
+    `${n}/${of} photo${of === 1 ? '' : 's'}`;
+  const STEPS: Array<{ label: string; ok: boolean; detail?: string }> = counts
     ? [
         { label: 'Stock entries', ok: counts.stock > 0 },
-        { label: 'Orders', ok: counts.orders > 0 },
-        { label: 'Competitor activity', ok: counts.competitor },
-        { label: 'In-store activity', ok: counts.inStore },
+        {
+          label: 'Competitor activity',
+          ok: counts.competitor,
+          detail: photoLabel(counts.competitorPhotos, 2),
+        },
+        {
+          label: 'In-store activity',
+          ok: counts.inStore,
+          detail: photoLabel(counts.inStorePhotos, 4),
+        },
         { label: 'Trade evaluation', ok: counts.trade },
       ]
     : [];
@@ -224,7 +235,6 @@ export default function AuditSummaryScreen() {
               <Stat label="Duration" value={formatElapsed(elapsed)} tone={T.cyan} />
               <Stat label="Photos" value={String(counts.photos)} tone={T.orange} />
               <Stat label="SKUs counted" value={String(counts.stock)} tone={T.lime} />
-              <Stat label="Orders" value={String(counts.orders)} tone={T.magenta} />
             </View>
 
             {/* Step checklist */}
@@ -266,6 +276,11 @@ export default function AuditSummaryScreen() {
                     {s.ok && <Text style={{ color: T.bg, fontSize: 11, fontWeight: '700' }}>✓</Text>}
                   </View>
                   <Text style={{ flex: 1, color: stepDone(s.ok), fontSize: 13 }}>{s.label}</Text>
+                  {s.detail && (
+                    <Text style={{ color: stepDone(s.ok), fontSize: 11, fontWeight: '500', marginRight: 8 }}>
+                      {s.detail}
+                    </Text>
+                  )}
                   <Text style={{ color: stepDone(s.ok), fontSize: 11, fontWeight: '600' }}>
                     {s.ok ? 'submitted' : 'skipped'}
                   </Text>

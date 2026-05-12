@@ -29,11 +29,12 @@ create policy "Users manage their own time entries"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
--- 2. audits: add started_at, ended_at, duration_seconds
+-- 2. audits: add started_at, ended_at, duration_seconds, order_number
 alter table public.audits
   add column if not exists started_at timestamptz,
   add column if not exists ended_at timestamptz,
-  add column if not exists duration_seconds integer;
+  add column if not exists duration_seconds integer,
+  add column if not exists order_number text;
 
 -- Allow users to UPDATE their own audits so endAudit() can set ended_at /
 -- duration_seconds. Without this, the original RLS only granted SELECT and
@@ -62,7 +63,10 @@ alter table public.orders
   add column if not exists order_number text;
 
 alter table public.competitor_activity
-  add column if not exists audit_id bigint references public.audits(id) on delete set null;
+  add column if not exists audit_id bigint references public.audits(id) on delete set null,
+  add column if not exists notes text,
+  add column if not exists photo_1_notes text,
+  add column if not exists photo_2_notes text;
 
 alter table public.in_store_activity
   add column if not exists audit_id bigint references public.audits(id) on delete set null;

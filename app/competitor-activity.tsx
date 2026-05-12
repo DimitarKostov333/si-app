@@ -141,7 +141,8 @@ export default function CompetitorActivityScreen() {
     setPhoto2(uri);
     setPhoto2Synced(false);
   };
-  const [notes, setNotes] = useState('');
+  const [photo1Notes, setPhoto1Notes] = useState('');
+  const [photo2Notes, setPhoto2Notes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [progress, setProgress] = useState<{ index: number; total: number; fraction: number } | null>(null);
@@ -176,9 +177,17 @@ export default function CompetitorActivityScreen() {
   useEffect(() => {
     if (!auditId || draftRestored.current) return;
     draftRestored.current = true;
-    getFormDraft<{ notes: string }>(Number(auditId), '/competitor-activity')
+    getFormDraft<{ photo1Notes?: string; photo2Notes?: string; notes?: string }>(
+      Number(auditId),
+      '/competitor-activity',
+    )
       .then((d) => {
-        if (d?.notes) setNotes(d.notes);
+        if (!d) return;
+        // Legacy drafts may have stored a single `notes` field; carry it onto
+        // photo 1 so existing in-progress audits don't lose typed text.
+        if (d.photo1Notes) setPhoto1Notes(d.photo1Notes);
+        else if (d.notes) setPhoto1Notes(d.notes);
+        if (d.photo2Notes) setPhoto2Notes(d.photo2Notes);
       })
       .catch(() => {});
   }, [auditId]);
@@ -186,14 +195,17 @@ export default function CompetitorActivityScreen() {
   useEffect(() => {
     if (!auditId || !draftRestored.current || submitted) return;
     const handle = setTimeout(() => {
-      if (!notes.trim()) {
+      if (!photo1Notes.trim() && !photo2Notes.trim()) {
         clearFormDraft(Number(auditId), '/competitor-activity').catch(() => {});
       } else {
-        setFormDraft(Number(auditId), '/competitor-activity', { notes }).catch(() => {});
+        setFormDraft(Number(auditId), '/competitor-activity', {
+          photo1Notes,
+          photo2Notes,
+        }).catch(() => {});
       }
     }, 500);
     return () => clearTimeout(handle);
-  }, [auditId, notes, submitted]);
+  }, [auditId, photo1Notes, photo2Notes, submitted]);
 
   useEffect(() => {
     if (auditId && submitted) {
@@ -274,7 +286,8 @@ export default function CompetitorActivityScreen() {
         audit_id: auditId ? Number(auditId) : null,
         photo_1_path: photo1Path,
         photo_2_path: photo2Path,
-        notes: sanitizeText(notes, NOTES_MAX) || null,
+        photo_1_notes: sanitizeText(photo1Notes, NOTES_MAX) || null,
+        photo_2_notes: sanitizeText(photo2Notes, NOTES_MAX) || null,
       });
 
       if (error) throw new Error(error.message);
@@ -301,7 +314,8 @@ export default function CompetitorActivityScreen() {
             user_id: user.id,
             store_id: Number(storeId),
             audit_id: auditId ? Number(auditId) : null,
-            notes: sanitizeText(notes, NOTES_MAX) || null,
+            photo_1_notes: sanitizeText(photo1Notes, NOTES_MAX) || null,
+            photo_2_notes: sanitizeText(photo2Notes, NOTES_MAX) || null,
           },
         });
         // The originals were copied into pending_photos by persistPhoto(); the
@@ -380,8 +394,8 @@ export default function CompetitorActivityScreen() {
           )}
         </View>
 
-        {/* Photos */}
-        <View style={{ marginBottom: 14 }}>
+        {/* Photo 1 + notes */}
+        <View style={{ marginBottom: 18 }}>
           <FieldLabel>Photo 1</FieldLabel>
           <PhotoSlot
             uri={photo1}
@@ -391,9 +405,42 @@ export default function CompetitorActivityScreen() {
             label="Storefront / display"
             synced={photo1Synced}
           />
+          <View style={{ marginTop: 10 }}>
+            <FieldLabel
+              hint={
+                <VoiceInputButton
+                  disabled={submitted || submitting}
+                  onTranscript={(t) => setPhoto1Notes((prev) => (prev ? `${prev} ${t}` : t))}
+                />
+              }
+            >
+              Photo 1 notes
+            </FieldLabel>
+            <TextInput
+              value={photo1Notes}
+              onChangeText={setPhoto1Notes}
+              multiline
+              placeholder="Press Dictate or type notes about this photo"
+              placeholderTextColor={T.dimmer}
+              editable={!submitted}
+              maxLength={NOTES_MAX}
+              style={{
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+                minHeight: 90,
+                padding: 14,
+                color: submitted ? T.dim : T.ink,
+                fontSize: 14,
+                textAlignVertical: 'top',
+              }}
+            />
+          </View>
         </View>
 
-        <View style={{ marginBottom: 14 }}>
+        {/* Photo 2 + notes */}
+        <View style={{ marginBottom: 18 }}>
           <FieldLabel>Photo 2</FieldLabel>
           <PhotoSlot
             uri={photo2}
@@ -403,40 +450,38 @@ export default function CompetitorActivityScreen() {
             label="Pricing / shelf-talker"
             synced={photo2Synced}
           />
-        </View>
-
-        {/* Notes */}
-        <View style={{ marginBottom: 14 }}>
-          <FieldLabel
-            hint={
-              <VoiceInputButton
-                disabled={submitted || submitting}
-                onTranscript={(t) => setNotes((prev) => (prev ? `${prev} ${t}` : t))}
-              />
-            }
-          >
-            Notes
-          </FieldLabel>
-          <TextInput
-            value={notes}
-            onChangeText={setNotes}
-            multiline
-            placeholder="Press the Dictate button and speak the notes you want to record, they will be converted to text here"
-            placeholderTextColor={T.dimmer}
-            editable={!submitted}
-            maxLength={NOTES_MAX}
-            style={{
-              backgroundColor: T.card2,
-              borderRadius: 14,
-              borderWidth: 1,
-              borderColor: T.line,
-              minHeight: 110,
-              padding: 14,
-              color: submitted ? T.dim : T.ink,
-              fontSize: 14,
-              textAlignVertical: 'top',
-            }}
-          />
+          <View style={{ marginTop: 10 }}>
+            <FieldLabel
+              hint={
+                <VoiceInputButton
+                  disabled={submitted || submitting}
+                  onTranscript={(t) => setPhoto2Notes((prev) => (prev ? `${prev} ${t}` : t))}
+                />
+              }
+            >
+              Photo 2 notes
+            </FieldLabel>
+            <TextInput
+              value={photo2Notes}
+              onChangeText={setPhoto2Notes}
+              multiline
+              placeholder="Press Dictate or type notes about this photo"
+              placeholderTextColor={T.dimmer}
+              editable={!submitted}
+              maxLength={NOTES_MAX}
+              style={{
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+                minHeight: 90,
+                padding: 14,
+                color: submitted ? T.dim : T.ink,
+                fontSize: 14,
+                textAlignVertical: 'top',
+              }}
+            />
+          </View>
         </View>
       </ScrollView>
 
