@@ -41,6 +41,10 @@ export function measuresFor(
             p.article_description === article
         )
         .map((p) => p.measure)
+        // NULL/empty measure (seen on data imports without a unit column)
+        // would otherwise render an unselectable phantom chip and crash the
+        // downstream packSizesFor/findProduct calls.
+        .filter((m): m is string => typeof m === 'string' && m.length > 0)
     ),
   ].sort();
 }
@@ -63,7 +67,9 @@ export function packSizesFor(
             p.article_description === article &&
             p.measure === measure
         )
-        .map((p) => String(p.pack_size))
+        .map((p) => p.pack_size)
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+        .map((n) => String(n))
     ),
   ].sort();
 }
