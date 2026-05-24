@@ -875,25 +875,72 @@ export default function StoreScreen() {
           scrollRef={scrollRef}
         />
 
-        <Dropdown
-          label="Measure"
-          items={measures}
-          selected={selectedMeasure}
-          onSelect={handleMeasureSelect}
-          placeholder="Select measure…"
-          disabled={!selectedArticle}
-          scrollRef={scrollRef}
-        />
+        {selectedArticle && measures.length === 0 ? (
+          <View style={{ marginBottom: 14 }}>
+            <FieldLabel>Measure</FieldLabel>
+            <TextInput
+              value={selectedMeasure}
+              onChangeText={(t) => setSelectedMeasure(t)}
+              placeholder="e.g. EACH, 100g, 500ml"
+              placeholderTextColor={T.dimmer}
+              maxLength={32}
+              style={{
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+                paddingHorizontal: 14,
+                paddingVertical: 14,
+                color: T.ink,
+                fontSize: 15,
+              }}
+            />
+          </View>
+        ) : (
+          <Dropdown
+            label="Measure"
+            items={measures}
+            selected={selectedMeasure}
+            onSelect={handleMeasureSelect}
+            placeholder="Select measure…"
+            disabled={!selectedArticle}
+            scrollRef={scrollRef}
+          />
+        )}
 
-        <Dropdown
-          label="Pack size"
-          items={packSizes}
-          selected={selectedPackSize}
-          onSelect={handlePackSizeSelect}
-          placeholder="Select pack size…"
-          disabled={!selectedMeasure}
-          scrollRef={scrollRef}
-        />
+        {selectedMeasure && packSizes.length === 0 ? (
+          <View style={{ marginBottom: 14 }}>
+            <FieldLabel>Pack size</FieldLabel>
+            <TextInput
+              value={selectedPackSize}
+              onChangeText={(t) => setSelectedPackSize(digitsOnly(t))}
+              placeholder="e.g. 12, 24"
+              placeholderTextColor={T.dimmer}
+              keyboardType="numeric"
+              maxLength={6}
+              style={{
+                backgroundColor: T.card2,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: T.line,
+                paddingHorizontal: 14,
+                paddingVertical: 14,
+                color: T.ink,
+                fontSize: 15,
+              }}
+            />
+          </View>
+        ) : (
+          <Dropdown
+            label="Pack size"
+            items={packSizes}
+            selected={selectedPackSize}
+            onSelect={handlePackSizeSelect}
+            placeholder="Select pack size…"
+            disabled={!selectedMeasure}
+            scrollRef={scrollRef}
+          />
+        )}
 
         {/* Quantity */}
         <View style={{ marginBottom: 14 }}>
