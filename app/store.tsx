@@ -616,14 +616,25 @@ export default function StoreScreen() {
 
     let onlineFailed = false;
     for (const row of rows) {
-      const product = findProduct(
-        products,
-        row.brand,
-        row.type,
-        row.article,
-        row.measure,
-        row.packSize,
-      );
+      const product =
+        findProduct(
+          products,
+          row.brand,
+          row.type,
+          row.article,
+          row.measure,
+          row.packSize,
+        ) ??
+        // Fallback when the rep typed measure/pack_size manually (because the
+        // cascade was empty for that article) — those values won't match the
+        // canonical product row, but brand+type+article uniquely identifies
+        // the SKU in practice, so use that product's id for the FK.
+        products.find(
+          (p) =>
+            p.brand === row.brand &&
+            p.type === row.type &&
+            p.article_description === row.article,
+        );
       if (!product) {
         setSubmitting(false);
         Alert.alert('Error', `Could not find matching product for ${row.brand} · ${row.article}.`);
