@@ -27,6 +27,7 @@ import {
   MOBILE_ACCESS_DENIED,
   sessionHasMobileAccess,
 } from '../lib/roles';
+import { hasCompletedOnboarding } from '../lib/onboarding';
 import { T, alpha } from '../lib/tokens';
 import {
   EMAIL_MAX,
@@ -120,7 +121,10 @@ export default function LoginScreen() {
     setLoading(true);
     const ok = isOnline ? await onlineLogin() : await offlineLogin();
     setLoading(false);
-    if (ok) router.replace('/home');
+    if (ok) {
+      const onboarded = await hasCompletedOnboarding();
+      router.replace(onboarded ? '/home' : '/onboarding/welcome');
+    }
   };
 
   const isDisabled = !email || !password || loading;

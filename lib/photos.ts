@@ -1,22 +1,57 @@
+import { Image } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { supabase } from './supabase';
 import { log } from './log';
 
-const MAX_WIDTH = 1024;
+const MAX_WIDTH = 900;
 const JPEG_QUALITY = 0.6;
+// Step down progressively: a 200MP camera (e.g. S25 Ultra) can produce JPEGs
+// BitmapFactory refuses to decode in one shot. Smaller targets force a
+// downsampled decode path and are far more likely to succeed under memory
+// pressure. If even the smallest target fails we hand back the original URI
+// so upload still proceeds — better to ship a big file than lose the capture.
+const RESIZE_FALLBACK_WIDTHS = [MAX_WIDTH, 768, 512];
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
+function getImageWidth(uri: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    Image.getSize(
+      uri,
+      (w) => resolve(w),
+      () => resolve(null),
+    );
+  });
+}
+
 export async function resizePhoto(uri: string): Promise<string> {
-  const result = await manipulateAsync(
-    uri,
-    [{ resize: { width: MAX_WIDTH } }],
-    { compress: JPEG_QUALITY, format: SaveFormat.JPEG }
-  );
-  return result.uri;
+  const width = await getImageWidth(uri);
+  if (width !== null && width <= MAX_WIDTH) {
+    log('resize.skip', { reason: 'already_within_limit', width });
+    return uri;
+  }
+  let lastError: unknown = null;
+  for (const target of RESIZE_FALLBACK_WIDTHS) {
+    try {
+      const result = await manipulateAsync(
+        uri,
+        [{ resize: { width: target } }],
+        { compress: JPEG_QUALITY, format: SaveFormat.JPEG }
+      );
+      if (target !== MAX_WIDTH) {
+        log('resize.fallback', { width: target });
+      }
+      return result.uri;
+    } catch (e) {
+      lastError = e;
+      log('resize.fail', { width: target, error: (e as any)?.message ?? String(e) });
+    }
+  }
+  log('resize.skip', { reason: 'all_widths_failed', error: (lastError as any)?.message ?? String(lastError) });
+  return uri;
 }
 
 // Stream the file from disk straight to Supabase Storage via the native

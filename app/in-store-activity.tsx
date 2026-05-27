@@ -6,7 +6,6 @@ import {
   ScrollView,
   Image,
   TextInput,
-  ActivityIndicator,
   Alert,
   Animated,
   Easing,
@@ -25,6 +24,7 @@ import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
 import VoiceInputButton from '../components/rep/VoiceInputButton';
+import SavingOverlay from '../components/rep/SavingOverlay';
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -153,6 +153,15 @@ export default function InStoreActivityScreen() {
   const [submitted, setSubmitted] = useState(false);
   const [progress, setProgress] = useState<{ index: number; total: number; fraction: number } | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  // See competitor-activity for the rationale: the watchdog dismisses the
+  // overlay if no progress is reported within SavingOverlay's threshold, and
+  // we suppress later alerts so the user isn't surprised after moving on.
+  const abandonedRef = useRef(false);
+  const handleStuck = () => {
+    abandonedRef.current = true;
+    setSubmitting(false);
+    setProgress(null);
+  };
 
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -281,10 +290,11 @@ export default function InStoreActivityScreen() {
       return;
     }
 
+    abandonedRef.current = false;
     setSubmitting(true);
     const user = await getCurrentUser();
     if (!user) {
-      Alert.alert('Error', 'Not authenticated.');
+      if (!abandonedRef.current) Alert.alert('Error', 'Not authenticated.');
       setSubmitting(false);
       return;
     }
@@ -332,7 +342,7 @@ export default function InStoreActivityScreen() {
       // Photos are durably uploaded; drop the local cache copies.
       await Promise.all(filledIndexes.map((i) => cleanupLocalPhoto(photos[i])));
 
-      Alert.alert('Saved', 'In-store activity captured successfully.');
+      if (!abandonedRef.current) Alert.alert('Saved', 'In-store activity captured successfully.');
       setSubmitted(true);
     } catch (e: any) {
       try {
@@ -363,10 +373,10 @@ export default function InStoreActivityScreen() {
         // Original picker temps are no longer needed — they were copied into
         // pending_photos/ by persistPhoto. The queue cleans those up on success.
         await Promise.all(filledIndexes.map((i) => cleanupLocalPhoto(photos[i])));
-        Alert.alert('Saved offline', 'Will upload when network is available.');
+        if (!abandonedRef.current) Alert.alert('Saved offline', 'Will upload when network is available.');
         setSubmitted(true);
       } catch (queueErr: any) {
-        Alert.alert('Error', queueErr.message ?? e.message ?? 'Something went wrong');
+        if (!abandonedRef.current) Alert.alert('Error', queueErr.message ?? e.message ?? 'Something went wrong');
       }
     } finally {
       setSubmitting(false);
@@ -505,11 +515,6 @@ export default function InStoreActivityScreen() {
           borderTopColor: T.line,
         }}
       >
-        {progress && (
-          <Text style={{ color: T.dim, fontSize: 11, textAlign: 'center', marginBottom: 6 }}>
-            Uploading photo {progress.index} of {progress.total} — {Math.round(progress.fraction * 100)}%
-          </Text>
-        )}
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <SecondaryButton
             label={submitting ? 'Saving…' : submitted ? 'Saved' : 'Save'}
@@ -531,6 +536,8 @@ export default function InStoreActivityScreen() {
           />
         </View>
       </View>
+
+      <SavingOverlay visible={submitting} progress={progress} onStuck={handleStuck} />
     </View>
   );
 }

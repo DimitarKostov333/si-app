@@ -8,7 +8,7 @@ import { Platform } from 'react-native';
 //   "android": "https://...",  // download URL surfaced on Android
 //   "ios":     "https://..."   // download URL surfaced on iOS
 // }
-const VERSION_URL = 'https://stratetigicbw.com/version.json';
+const VERSION_URL = 'https://strategicbw.com/version.json';
 const TIMEOUT_MS = 5000;
 
 export type VersionStatus =

@@ -6,7 +6,6 @@ import {
   ScrollView,
   Image,
   TextInput,
-  ActivityIndicator,
   Alert,
   Animated,
   Easing,
@@ -25,6 +24,7 @@ import GradientButton from '../components/rep/GradientButton';
 import SecondaryButton from '../components/rep/SecondaryButton';
 import FieldLabel from '../components/rep/FieldLabel';
 import VoiceInputButton from '../components/rep/VoiceInputButton';
+import SavingOverlay from '../components/rep/SavingOverlay';
 
 function formatElapsed(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -147,6 +147,18 @@ export default function CompetitorActivityScreen() {
   const [submitted, setSubmitted] = useState(false);
   const [progress, setProgress] = useState<{ index: number; total: number; fraction: number } | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  // Flipped to true when the SavingOverlay watchdog dismisses the overlay
+  // because the underlying op hasn't reported progress in too long. We don't
+  // cancel the in-flight promise — there's no clean abort path — but we
+  // suppress any later success/error alerts so the user, who has already
+  // moved on, isn't surprised. The op's final state still flows into
+  // setSubmitted/setPhotoSynced if it eventually completes.
+  const abandonedRef = useRef(false);
+  const handleStuck = () => {
+    abandonedRef.current = true;
+    setSubmitting(false);
+    setProgress(null);
+  };
 
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -259,10 +271,11 @@ export default function CompetitorActivityScreen() {
       return;
     }
 
+    abandonedRef.current = false;
     setSubmitting(true);
     const user = await getCurrentUser();
     if (!user) {
-      Alert.alert('Error', 'Not authenticated.');
+      if (!abandonedRef.current) Alert.alert('Error', 'Not authenticated.');
       setSubmitting(false);
       return;
     }
@@ -298,7 +311,7 @@ export default function CompetitorActivityScreen() {
       // Photos are durably on the server; drop the local cache copies.
       await Promise.all([cleanupLocalPhoto(photo1), cleanupLocalPhoto(photo2)]);
 
-      Alert.alert('Saved', 'Competitor activity captured successfully.');
+      if (!abandonedRef.current) Alert.alert('Saved', 'Competitor activity captured successfully.');
       setSubmitted(true);
     } catch (e: any) {
       try {
@@ -321,10 +334,10 @@ export default function CompetitorActivityScreen() {
         // The originals were copied into pending_photos by persistPhoto(); the
         // queue will delete those on success. Drop the picker temps now.
         await Promise.all([cleanupLocalPhoto(photo1), cleanupLocalPhoto(photo2)]);
-        Alert.alert('Saved offline', 'Will upload when network is available.');
+        if (!abandonedRef.current) Alert.alert('Saved offline', 'Will upload when network is available.');
         setSubmitted(true);
       } catch (queueErr: any) {
-        Alert.alert('Error', queueErr.message ?? e.message ?? 'Something went wrong');
+        if (!abandonedRef.current) Alert.alert('Error', queueErr.message ?? e.message ?? 'Something went wrong');
       }
     } finally {
       setSubmitting(false);
@@ -496,11 +509,6 @@ export default function CompetitorActivityScreen() {
           borderTopColor: T.line,
         }}
       >
-        {progress && (
-          <Text style={{ color: T.dim, fontSize: 11, textAlign: 'center', marginBottom: 6 }}>
-            Uploading photo {progress.index} of {progress.total} — {Math.round(progress.fraction * 100)}%
-          </Text>
-        )}
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <SecondaryButton
             label={submitting ? 'Saving…' : submitted ? 'Saved' : 'Save'}
@@ -519,11 +527,7 @@ export default function CompetitorActivityScreen() {
         </View>
       </View>
 
-      {submitting && !progress && (
-        <View style={{ position: 'absolute', top: 56, alignSelf: 'center' }}>
-          <ActivityIndicator color={T.orange} />
-        </View>
-      )}
+      <SavingOverlay visible={submitting} progress={progress} onStuck={handleStuck} />
     </View>
   );
 }
