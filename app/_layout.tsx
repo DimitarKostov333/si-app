@@ -18,7 +18,7 @@ import UploadIndicator from '../components/UploadIndicator';
 initSentry();
 
 const SESSION_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
-const AUTHED_ROUTES = ['home', 'store', 'competitor-activity', 'in-store-activity', 'trade-evaluation', 'audit-summary', 'onboarding'];
+const AUTHED_ROUTES = ['home', 'store', 'stock-on-hand', 'competitor-activity', 'in-store-activity', 'trade-evaluation', 'audit-summary', 'onboarding'];
 const BIOMETRIC_KEY = 'biometric_enabled';
 
 async function isBiometricEnabled(): Promise<boolean> {

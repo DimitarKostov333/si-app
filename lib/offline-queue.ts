@@ -329,6 +329,37 @@ export function flushQueue(): Promise<{ sent: number; failed: number; dropped: n
         if (i !== -1) remaining[i] = { ...record, attempts };
       };
 
+      // Records discarded by a cascade drop because their parent audit was
+      // dropped. The main loop iterates the original `queue` snapshot, so it
+      // has to skip anything a cascade already removed from `remaining`.
+      const cascadeDropped = new Set<string>();
+
+      const cascadeDropDependents = (temp: number, reason: string) => {
+        // The parent audit_insert is gone for good, so every record still
+        // referencing its temp id can never resolve to a real audit_id. Drop
+        // them as a group with a single failure entry. Without this they sit
+        // in the defer branch forever — unresolvedTemps still holds the temp,
+        // so they never burn an attempt and never leave the queue, leaving the
+        // rep with a pending count that can't reach zero and no idea that N
+        // captures were stranded.
+        const dependents = remaining.filter((r) => tempAuditIdOf(r) === temp);
+        if (dependents.length === 0) return;
+        for (const dep of dependents) {
+          if (dep.type === 'photo_submission') {
+            deletePhotoFiles(dep.photos).catch(() => {});
+          }
+          cascadeDropped.add(dep.id);
+          removeFromRemaining(dep.id);
+          dropped++;
+        }
+        recordFailure({
+          kind: 'drop',
+          summary: `${dependents.length} capture${dependents.length === 1 ? '' : 's'} lost with that audit`,
+          reason,
+        }).catch(() => {});
+        log('flush.cascade_drop', { temp, count: dependents.length });
+      };
+
       const recordFailed = (record: PendingRecord, reason: string) => {
         const attempts = (record.attempts ?? 0) + 1;
         if (attempts >= MAX_ATTEMPTS) {
@@ -354,12 +385,25 @@ export function flushQueue(): Promise<{ sent: number; failed: number; dropped: n
           }
           removeFromRemaining(record.id);
           dropped++;
+          if (record.type === 'audit_insert') {
+            // Release the temp so dependents stop deferring against a parent
+            // that will never land, then discard them together.
+            unresolvedTemps.delete(record.local_audit_id);
+            cascadeDropDependents(record.local_audit_id, `Audit could not be synced: ${reason}`);
+          }
         } else {
           updateInRemaining(record, attempts);
         }
       };
 
       for (const record of queue) {
+        if (cascadeDropped.has(record.id)) {
+          // Parent audit was dropped earlier this pass and took this record
+          // with it — already removed from `remaining` and counted.
+          processed++;
+          setQueueState({ status: 'uploading', current: processed, total: queue.length });
+          continue;
+        }
         // Resolve any temp audit_id reference before processing.
         const temp = tempAuditIdOf(record);
         if (temp !== null) {

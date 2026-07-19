@@ -502,13 +502,14 @@ export default function HomeScreen() {
     try {
       let auditIdNum: number;
       let auditStartedAt: string;
-      let route: '/store' | '/competitor-activity' | '/in-store-activity' | '/trade-evaluation' = '/store';
+      let route: '/store' | '/stock-on-hand' | '/competitor-activity' | '/in-store-activity' | '/trade-evaluation' = '/store';
       if (inProgressAudit) {
         auditIdNum = inProgressAudit.id;
         auditStartedAt = inProgressAudit.started_at;
         const savedStep = await getAuditStep(auditIdNum).catch(() => null);
         if (
           savedStep === '/store' ||
+          savedStep === '/stock-on-hand' ||
           savedStep === '/competitor-activity' ||
           savedStep === '/in-store-activity' ||
           savedStep === '/trade-evaluation'

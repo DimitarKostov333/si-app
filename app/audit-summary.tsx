@@ -22,6 +22,7 @@ import { T, alpha } from '../lib/tokens';
 import SecondaryButton from '../components/rep/SecondaryButton';
 
 type Counts = {
+  orders: number;
   stock: number;
   photos: number;
   competitorPhotos: number;
@@ -84,7 +85,8 @@ export default function AuditSummaryScreen() {
 
       // Server counts. Tolerate failure (offline / unresolved temp id):
       // each settles independently and falls back to "nothing here yet".
-      const [stockRes, competitorRes, inStoreRes, tradeRes] = await Promise.allSettled([
+      const [ordersRes, stockRes, competitorRes, inStoreRes, tradeRes] = await Promise.allSettled([
+        supabase.from('orders').select('id', { count: 'exact', head: true }).eq('audit_id', serverId),
         supabase.from('stock_on_hand').select('id', { count: 'exact', head: true }).eq('audit_id', serverId),
         supabase
           .from('competitor_activity')
@@ -99,6 +101,7 @@ export default function AuditSummaryScreen() {
         supabase.from('trade_evaluation').select('id').eq('audit_id', serverId).maybeSingle(),
       ]);
 
+      const orders = ordersRes.status === 'fulfilled' ? ordersRes.value.count ?? 0 : 0;
       const stock = stockRes.status === 'fulfilled' ? stockRes.value.count ?? 0 : 0;
       const competitor = competitorRes.status === 'fulfilled' ? competitorRes.value.data : null;
       const inStore = inStoreRes.status === 'fulfilled' ? inStoreRes.value.data : null;
@@ -122,6 +125,7 @@ export default function AuditSummaryScreen() {
       const competitorTotal = competitorPhotos + (queued?.competitorPhotos ?? 0);
       const inStoreTotal = inStorePhotos + (queued?.inStorePhotos ?? 0);
       setCounts({
+        orders: orders + (queued?.orders ?? 0),
         stock: stock + (queued?.stock ?? 0),
         photos: competitorTotal + inStoreTotal,
         competitorPhotos: competitorTotal,
@@ -171,6 +175,7 @@ export default function AuditSummaryScreen() {
     `${n}/${of} photo${of === 1 ? '' : 's'}`;
   const STEPS: Array<{ label: string; ok: boolean; detail?: string }> = counts
     ? [
+        { label: 'Order entries', ok: counts.orders > 0 },
         { label: 'Stock entries', ok: counts.stock > 0 },
         {
           label: 'Competitor activity',
@@ -234,6 +239,7 @@ export default function AuditSummaryScreen() {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 18 }}>
               <Stat label="Duration" value={formatElapsed(elapsed)} tone={T.cyan} />
               <Stat label="Photos" value={String(counts.photos)} tone={T.orange} />
+              <Stat label="Ordered" value={String(counts.orders)} tone={T.cyan} />
               <Stat label="SKUs counted" value={String(counts.stock)} tone={T.lime} />
             </View>
 

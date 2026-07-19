@@ -118,3 +118,7 @@ drop policy if exists "Field users upload competitor photos" on storage.objects;
 create policy "Field users upload competitor photos"
   on storage.objects for insert to authenticated
   with check (bucket_id = 'competitor-photos');
+
+-- 5. stock_on_hand: optional share-of-shelf reading captured alongside the count.
+--    Nullable — reps may leave it blank, and every pre-existing row predates it.
+alter table public.stock_on_hand add column if not exists share_of_shelf integer;
