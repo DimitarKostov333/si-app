@@ -5,7 +5,7 @@ import { Alert, AppState, Platform, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { supabase } from '../lib/supabase';
-import { startQueueListener, flushQueue } from '../lib/offline-queue';
+import { startQueueListener, scheduleFlush } from '../lib/offline-queue';
 import { initSentry, ErrorBoundary } from '../lib/sentry';
 import { cacheSession } from '../lib/offline-auth';
 import { reportAppVersion } from '../lib/version-report';
@@ -40,10 +40,14 @@ export default function RootLayout() {
 
   useEffect(() => {
     startQueueListener();
-    flushQueue().catch(() => {});
+    // Paced, not immediate: an offline app that the rep foregrounds a few times
+    // would otherwise burn an attempt per resume and poison-pill the queue.
+    // Explicit syncs (the sync chip, post-capture drains) still call
+    // flushQueue() directly.
+    scheduleFlush('app.launch');
 
     const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'active') flushQueue().catch(() => {});
+      if (next === 'active') scheduleFlush('app.foreground');
     });
     return () => sub.remove();
   }, []);

@@ -11,6 +11,41 @@ import { log } from './log';
 
 let flushInFlight: Promise<{ sent: number; failed: number; dropped: number }> | null = null;
 
+// Serializes every read-modify-write cycle on offline_queue.json.
+//
+// `atomicWriteString` makes each individual write atomic, but that does not
+// help when two callers interleave read → modify → write: both read the same
+// state, and the second write clobbers the first caller's change. The concrete
+// loss path this closes is a rep tapping "Add SKU" while a flush is running —
+// the enqueue landed on disk and was then overwritten by the flush's next
+// persist, silently losing the capture.
+//
+// Deliberately NOT held for the duration of a flush (that would block captures
+// behind minutes of photo uploads). Flush takes it only for its short read and
+// merge sections; see persistRemaining below.
+let queueLock: Promise<unknown> = Promise.resolve();
+
+function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
+  // `.then(fn, fn)` so a rejected predecessor doesn't break the chain for
+  // everyone queued behind it.
+  const run = queueLock.then(fn, fn);
+  queueLock = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+// Append under the lock. Returns the resulting queue length for logging.
+async function appendToQueue(record: PendingRecord): Promise<number> {
+  return withQueueLock(async () => {
+    const queue = await readQueue();
+    queue.push(record);
+    await writeQueue(queue);
+    return queue.length;
+  });
+}
+
 function summarizeRecord(record: PendingRecord): string {
   if (record.type === 'audit_insert') {
     return `Audit start (store ${record.data?.store_id ?? '?'})`;
@@ -181,16 +216,14 @@ async function deletePhotoFiles(specs: PhotoSpec[]): Promise<void> {
 }
 
 export async function enqueueDbInsert(table: string, data: Record<string, any>): Promise<void> {
-  const queue = await readQueue();
-  queue.push({
+  const queueSize = await appendToQueue({
     type: 'db_insert',
     id: newId(),
     table,
     data,
     created_at: Date.now(),
   });
-  await writeQueue(queue);
-  log('enqueue.db_insert', { table, audit_id: data?.audit_id ?? null, queueSize: queue.length });
+  log('enqueue.db_insert', { table, audit_id: data?.audit_id ?? null, queueSize });
 }
 
 // Backwards-compat alias used by existing screens (store.tsx, orders.tsx).
@@ -201,8 +234,7 @@ export async function enqueueDbUpdate(
   match: Record<string, any>,
   data: Record<string, any>,
 ): Promise<void> {
-  const queue = await readQueue();
-  queue.push({
+  const queueSize = await appendToQueue({
     type: 'db_update',
     id: newId(),
     table,
@@ -210,24 +242,21 @@ export async function enqueueDbUpdate(
     data,
     created_at: Date.now(),
   });
-  await writeQueue(queue);
-  log('enqueue.db_update', { table, match, queueSize: queue.length });
+  log('enqueue.db_update', { table, match, queueSize });
 }
 
 export async function enqueueAuditInsert(
   localAuditId: number,
   data: Record<string, any>,
 ): Promise<void> {
-  const queue = await readQueue();
-  queue.push({
+  const queueSize = await appendToQueue({
     type: 'audit_insert',
     id: newId(),
     local_audit_id: localAuditId,
     data,
     created_at: Date.now(),
   });
-  await writeQueue(queue);
-  log('enqueue.audit_insert', { local_audit_id: localAuditId, queueSize: queue.length });
+  log('enqueue.audit_insert', { local_audit_id: localAuditId, queueSize });
 }
 
 export async function enqueuePhotoSubmission(args: {
@@ -235,8 +264,7 @@ export async function enqueuePhotoSubmission(args: {
   photos: PhotoSpec[];
   recordTemplate: Record<string, any>;
 }): Promise<void> {
-  const queue = await readQueue();
-  queue.push({
+  const queueSize = await appendToQueue({
     type: 'photo_submission',
     id: newId(),
     table: args.table,
@@ -244,12 +272,11 @@ export async function enqueuePhotoSubmission(args: {
     recordTemplate: args.recordTemplate,
     created_at: Date.now(),
   });
-  await writeQueue(queue);
   log('enqueue.photo_submission', {
     table: args.table,
     audit_id: args.recordTemplate?.audit_id ?? null,
     photos: args.photos.length,
-    queueSize: queue.length,
+    queueSize,
   });
 }
 
@@ -257,7 +284,7 @@ export function flushQueue(): Promise<{ sent: number; failed: number; dropped: n
   if (flushInFlight) return flushInFlight;
   flushInFlight = (async () => {
     try {
-      const queue = await readQueue();
+      const queue = await withQueueLock(() => readQueue());
       setPending(queue.length);
       log('flush.start', { queueSize: queue.length });
       if (queue.length === 0) {
@@ -278,11 +305,35 @@ export function flushQueue(): Promise<{ sent: number; failed: number; dropped: n
       // never leaves a stale queue on disk that would replay records that
       // have already landed server-side.
       const remaining: PendingRecord[] = [...queue];
-      const persistRemaining = async () => {
+      // Ids this flush has settled (landed server-side, or dropped). Tracked
+      // separately from `remaining` because the merge below needs to know what
+      // to delete from disk, and `remaining` only says what's left.
+      const settledIds = new Set<string>();
+
+      // Merge this flush's decisions into whatever is on disk RIGHT NOW,
+      // rather than overwriting disk with our snapshot.
+      //
+      // A flush can run for minutes (photo uploads), and the rep keeps
+      // capturing during that time. Blind-writing `remaining` back deleted
+      // every record enqueued since the flush started. Instead: drop what we
+      // settled, substitute our updated copies (bumped attempt counts,
+      // rewritten temp audit_ids), and pass through anything we've never seen.
+      //
+      // Returns the resulting on-disk queue length.
+      const persistRemaining = async (): Promise<number> => {
         try {
-          await writeQueue(remaining);
+          return await withQueueLock(async () => {
+            const disk = await readQueue();
+            const updatedById = new Map(remaining.map((r) => [r.id, r]));
+            const merged = disk
+              .filter((r) => !settledIds.has(r.id))
+              .map((r) => updatedById.get(r.id) ?? r);
+            await writeQueue(merged);
+            return merged.length;
+          });
         } catch {
           // disk failures swallowed here — already best-effort
+          return remaining.length;
         }
       };
 
@@ -320,6 +371,10 @@ export function flushQueue(): Promise<{ sent: number; failed: number; dropped: n
       };
 
       const removeFromRemaining = (recordId: string) => {
+        // Mark settled so the merge deletes it from disk. Without this the
+        // record would be treated as "unknown to this flush" and passed
+        // through, i.e. re-sent on the next pass.
+        settledIds.add(recordId);
         const i = remaining.findIndex((r) => r.id === recordId);
         if (i !== -1) remaining.splice(i, 1);
       };
@@ -502,8 +557,12 @@ export function flushQueue(): Promise<{ sent: number; failed: number; dropped: n
         await persistRemaining();
       }
 
-      if (remaining.length === 0 && sent > 0) markSyncedNow();
-      log('flush.end', { sent, failed: remaining.length, dropped });
+      // Final merge, and use its result rather than `remaining.length` to
+      // decide "fully synced" — records captured mid-flush are still pending
+      // even though this flush cleared everything it knew about.
+      const pending = await persistRemaining();
+      if (pending === 0 && sent > 0) markSyncedNow();
+      log('flush.end', { sent, failed: remaining.length, dropped, pending });
       return { sent, failed: remaining.length, dropped };
     } finally {
       setQueueState({ status: 'idle', current: 0, total: 0 });
@@ -638,12 +697,16 @@ export async function getQueuedRowsForAuditWithIds<T = any>(
 }
 
 export async function removeQueueItemById(queueId: string): Promise<boolean> {
-  const queue = await readQueue();
-  const idx = queue.findIndex((r) => r.id === queueId);
-  if (idx === -1) return false;
-  queue.splice(idx, 1);
-  await writeQueue(queue);
-  log('queue.remove', { queueId, queueSize: queue.length });
+  const result = await withQueueLock(async () => {
+    const queue = await readQueue();
+    const idx = queue.findIndex((r) => r.id === queueId);
+    if (idx === -1) return null;
+    queue.splice(idx, 1);
+    await writeQueue(queue);
+    return queue.length;
+  });
+  if (result === null) return false;
+  log('queue.remove', { queueId, queueSize: result });
   return true;
 }
 
@@ -694,6 +757,122 @@ export async function getQueuedAuditSummary(auditId: number): Promise<QueuedAudi
   return summary;
 }
 
+// --- automatic flush pacing -------------------------------------------------
+//
+// `flushQueue()` stays immediate and unthrottled — that's the path for
+// user-initiated syncs (tapping the sync chip) and post-capture drains, where
+// the rep is watching and expects something to happen.
+//
+// Everything event-driven goes through `scheduleFlush()` instead. NetInfo fires
+// on every connectivity transition, and on flappy cellular that used to mean a
+// flush per transition: a record that fails each time could burn all five
+// attempts within seconds and be dropped as a poison pill, even though the only
+// real problem was a bad signal for a minute. MAX_ATTEMPTS is meant to catch a
+// record that is genuinely unsendable, not one caught in a reconnect storm.
+//
+// Three layers, each closing a different hole:
+//   1. debounce   — let connectivity settle before acting on it at all
+//   2. min interval — floor between automatic flushes regardless of events
+//   3. backoff    — after a flush that left failures, wait progressively
+//                   longer, so five attempts span minutes rather than seconds
+const FLUSH_DEBOUNCE_MS = 3_000;
+const FLUSH_MIN_INTERVAL_MS = 15_000;
+const FLUSH_BACKOFF_BASE_MS = 30_000;
+const FLUSH_BACKOFF_MAX_MS = 5 * 60_000;
+
+// Exported so tests assert against the real pacing rather than duplicating
+// these numbers and silently drifting from them.
+export const FLUSH_PACING = {
+  debounceMs: FLUSH_DEBOUNCE_MS,
+  minIntervalMs: FLUSH_MIN_INTERVAL_MS,
+  backoffBaseMs: FLUSH_BACKOFF_BASE_MS,
+  backoffMaxMs: FLUSH_BACKOFF_MAX_MS,
+} as const;
+
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let lastFlushAt = 0;
+let failedFlushStreak = 0;
+let lastKnownConnected = true;
+
+function backoffDelay(): number {
+  if (failedFlushStreak === 0) return 0;
+  return Math.min(
+    FLUSH_BACKOFF_BASE_MS * 2 ** (failedFlushStreak - 1),
+    FLUSH_BACKOFF_MAX_MS,
+  );
+}
+
+/**
+ * Request an automatic flush. Coalesces bursts, respects a minimum interval,
+ * and backs off while the queue keeps failing. Safe to call as often as events
+ * arrive — that's the point.
+ */
+export function scheduleFlush(reason: string): void {
+  // A flush is already pending; this event folds into it. This is what makes a
+  // reconnect storm cost one flush instead of dozens.
+  if (flushTimer) return;
+
+  // Don't spend attempts against a network we already know is down. NetInfo can
+  // report connected without real reachability, so this only skips the case
+  // we're certain about.
+  if (!lastKnownConnected) {
+    log('flush.schedule.skip', { reason, why: 'offline' });
+    return;
+  }
+
+  const now = Date.now();
+  const sinceLast = now - lastFlushAt;
+  const delay = Math.max(
+    FLUSH_DEBOUNCE_MS,
+    FLUSH_MIN_INTERVAL_MS - sinceLast,
+    backoffDelay() - sinceLast,
+  );
+
+  log('flush.schedule', { reason, delay, streak: failedFlushStreak });
+
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    // Re-check at fire time, not just at schedule time: connectivity can drop
+    // during the debounce window, and flushing into a dead network burns an
+    // attempt on every queued record for nothing.
+    if (!lastKnownConnected) {
+      log('flush.schedule.abort', { reason, why: 'offline' });
+      return;
+    }
+    lastFlushAt = Date.now();
+    flushQueue()
+      .then((r) => {
+        // `failed` counts records from this pass still stuck. A clean pass (or
+        // an empty queue) clears the penalty so the next capture syncs promptly.
+        if (r.failed > 0) {
+          failedFlushStreak++;
+          log('flush.backoff', { streak: failedFlushStreak, next: backoffDelay() });
+        } else {
+          failedFlushStreak = 0;
+        }
+      })
+      .catch(() => {
+        failedFlushStreak++;
+      });
+  }, delay);
+}
+
+// Test/diagnostic hook: clears pacing state so a suite can exercise the
+// scheduler without inheriting timers from a previous case.
+export function resetFlushPacing(): void {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = null;
+  lastFlushAt = 0;
+  failedFlushStreak = 0;
+  lastKnownConnected = true;
+}
+
+// Test hook: drive the connectivity state the scheduler reads, without having
+// to stand up the NetInfo listener (which is one-shot per module load).
+export function setConnectivityForTests(connected: boolean): void {
+  lastKnownConnected = connected;
+}
+
 let listenerStarted = false;
 
 export function startQueueListener(): void {
@@ -705,9 +884,25 @@ export function startQueueListener(): void {
     .then((n) => setPending(n))
     .catch(() => {});
 
+  // Seed connectivity too. `lastKnownConnected` starts optimistic, so without
+  // this an app launched in a dead zone would burn an attempt per launch before
+  // the first NetInfo event arrives — a rep working a whole day out of coverage
+  // could poison-pill their captures just by reopening the app.
+  try {
+    NetInfo.fetch?.()
+      .then((s) => {
+        lastKnownConnected = !!s.isConnected;
+      })
+      .catch(() => {});
+  } catch {
+    // NetInfo.fetch unavailable — fall back to event-driven state only.
+  }
+
   NetInfo.addEventListener((state) => {
-    if (state.isConnected) {
-      flushQueue();
-    }
+    const connected = !!state.isConnected;
+    const reconnected = connected && !lastKnownConnected;
+    lastKnownConnected = connected;
+    if (!connected) return;
+    scheduleFlush(reconnected ? 'netinfo.reconnect' : 'netinfo.change');
   });
 }
