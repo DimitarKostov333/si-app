@@ -66,6 +66,18 @@ export type ProductCaptureConfig = {
   nextPathname: string;
   /** Short name of the next step, shown on the Done button. */
   nextLabel: string;
+  /**
+   * Restricts the catalogue this screen offers. Applied to every product load,
+   * so the cascade dropdowns, the barcode hint, and findProduct on submit all
+   * see the same subset — a product this screen excludes can never be staged,
+   * by typing or by scanning.
+   */
+  productFilter?: (p: Product) => boolean;
+  /**
+   * Human name for that subset ("cigarette products"), used when a scan is
+   * rejected for being off-catalogue. Only meaningful with productFilter.
+   */
+  filterLabel?: string;
 };
 
 type CaptureRow = {
@@ -329,12 +341,21 @@ export default function ProductCaptureScreen({ config }: { config: ProductCaptur
     return () => clearTimeout(handle);
   }, [auditId, config.route, selectedBrand, selectedType, selectedArticle, selectedMeasure, selectedPackSize, quantity, unit, orderNumber, expiryDate, shareOfShelf, rows]);
 
+  // Applied at EVERY product load, not just the first. The barcode path also
+  // refetches the catalogue; filtering only the initial load would let that
+  // refresh quietly restore the full list and let a rep stage a product this
+  // screen is meant to exclude.
+  const filterProducts = useCallback(
+    (all: Product[]) => (config.productFilter ? all.filter(config.productFilter) : all),
+    [config.productFilter],
+  );
+
   useEffect(() => {
     getProducts()
-      .then(setProducts)
+      .then((all) => setProducts(filterProducts(all)))
       .catch((e) => Alert.alert('Error', e.message))
       .finally(() => setLoadingProducts(false));
-  }, []);
+  }, [filterProducts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -586,6 +607,10 @@ export default function ProductCaptureScreen({ config }: { config: ProductCaptur
     // Set only when the code resolved through product_barcodes — an article or
     // supplier code says nothing about which physical tier was scanned.
     let scannedKind: string | null = null;
+    // The code resolved to a real product that this screen's filter excludes,
+    // as opposed to a code that matches nothing at all. The two deserve
+    // different messages: one is "wrong screen", the other is "unknown code".
+    let excludedByFilter = false;
 
     if (!match) {
       try {
@@ -604,9 +629,16 @@ export default function ProductCaptureScreen({ config }: { config: ProductCaptur
             // that plainly exists. Also repopulates the cascade lists, which
             // are driven off `products` and would otherwise have no options
             // for the SKU we just autofilled.
-            const fresh = await refreshProducts();
-            setProducts(fresh);
-            match = fresh.find((p) => p.id === data.product_id);
+            const freshAll = await refreshProducts();
+            const freshVisible = filterProducts(freshAll);
+            setProducts(freshVisible);
+            match = freshVisible.find((p) => p.id === data.product_id);
+            // Present in the catalogue but filtered off this screen — don't
+            // autofill it, because the cascade has no options for it and the
+            // rep would be staring at a form they cannot correct.
+            if (!match && freshAll.some((p) => p.id === data.product_id)) {
+              excludedByFilter = true;
+            }
           }
         }
       } catch {
@@ -615,7 +647,14 @@ export default function ProductCaptureScreen({ config }: { config: ProductCaptur
     }
 
     if (!match) {
-      Alert.alert('No match', `No product found for code "${trimmed}".`);
+      if (excludedByFilter) {
+        Alert.alert(
+          'Wrong screen',
+          `That product isn't one of the ${config.filterLabel ?? 'products'} captured here. Use the matching capture screen for it.`,
+        );
+      } else {
+        Alert.alert('No match', `No product found for code "${trimmed}".`);
+      }
       return;
     }
     setSelectedBrand(match.brand);
