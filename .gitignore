@@ -10,3 +10,8 @@ credentials.json
 .env
 .env.*
 !.env.example
+
+# Stale Supabase CLI workspace. The managed project was deleted 2026-05-25, so
+# this is only .temp cache — but it holds a dead project ref and a pooler DSN,
+# and a `git add -A` would commit that connection string into history forever.
+supabase/
