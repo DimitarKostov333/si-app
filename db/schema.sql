@@ -122,3 +122,97 @@ create policy "Field users upload competitor photos"
 -- 5. stock_on_hand: optional share-of-shelf reading captured alongside the count.
 --    Nullable — reps may leave it blank, and every pre-existing row predates it.
 alter table public.stock_on_hand add column if not exists share_of_shelf integer;
+
+-- =============================================================================
+-- 6. Share of shelf (cigarettes screen)
+-- =============================================================================
+-- Reps measure a cigarette shelf as facings: our SKUs, competitor SKUs, and an
+-- "other" remainder, which together make up the whole shelf. Shares are derived
+-- (facings / shelf_total), so the rep never does arithmetic on the shop floor.
+--
+-- Facings are numeric, not integer: half-facings are real (2.5 ours + 7.5 theirs
+-- = a 10-facing shelf). The older stock_on_hand.share_of_shelf integer column is
+-- superseded by this table for cigarettes; it stays for other categories and is
+-- still null on every existing row.
+
+-- 6a. Competitor catalogue. Separate from public.products because these are not
+--     ours: no vendor account, no article numbers, and they must never appear in
+--     the ordering or stock cascades.
+create table if not exists public.competitor_products (
+  id uuid primary key default gen_random_uuid(),
+  brand text not null,
+  article_description text not null,
+  measure text,
+  pack_size integer,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  unique (brand, article_description)
+);
+create index if not exists competitor_products_brand_idx on public.competitor_products(brand);
+
+alter table public.competitor_products enable row level security;
+drop policy if exists "Authenticated users can read competitor products" on public.competitor_products;
+create policy "Authenticated users can read competitor products"
+  on public.competitor_products for select to authenticated using (true);
+
+-- 6b. Competitor barcodes. Mirrors product_barcodes rather than extending it,
+--     because that table's product_id is NOT NULL against public.products and a
+--     polymorphic FK would give up referential integrity on both sides.
+create table if not exists public.competitor_barcodes (
+  id uuid primary key default gen_random_uuid(),
+  competitor_product_id uuid not null references public.competitor_products(id) on delete cascade,
+  barcode text not null,
+  kind text not null check (kind in ('unit','pack','case')),
+  created_at timestamptz not null default now(),
+  unique (barcode)
+);
+create index if not exists competitor_barcodes_product_idx on public.competitor_barcodes(competitor_product_id);
+
+alter table public.competitor_barcodes enable row level security;
+drop policy if exists "Authenticated users can read competitor barcodes" on public.competitor_barcodes;
+create policy "Authenticated users can read competitor barcodes"
+  on public.competitor_barcodes for select to authenticated using (true);
+
+-- 6c. The captured shelf.
+create table if not exists public.shelf_facings (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  store_id bigint references public.stores(id) on delete set null,
+  audit_id bigint references public.audits(id) on delete set null,
+
+  -- Denormalised onto every row rather than held in a parent table. The offline
+  -- queue inserts rows one at a time with no ordering guarantee between them, so
+  -- a parent row could arrive after its children (or never). Every other capture
+  -- table in this schema is flat for the same reason.
+  shelf_total numeric(6,2) not null check (shelf_total > 0),
+
+  -- Which side of the shelf this row counts toward. Always set, and the only
+  -- field the totals actually depend on.
+  side text not null check (side in ('ours','competitor','other')),
+
+  -- Catalogue links are best-effort. Deliberately nullable and NOT constrained
+  -- against `side`: findProduct can fail offline when a rep types a measure by
+  -- hand (this is exactly what broke ordering in 1.6.21-1.6.23), and a row with
+  -- a correct facing count and no id is far more useful than a rejected insert.
+  product_id uuid references public.products(id) on delete set null,
+  competitor_product_id uuid references public.competitor_products(id) on delete set null,
+
+  -- Denormalised labels, so a row still reads correctly if a catalogue entry is
+  -- renamed or deactivated later. Same reasoning as stock_on_hand.
+  brand text,
+  article_description text,
+
+  facings numeric(6,2) not null check (facings >= 0),
+  scanned boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists shelf_facings_audit_idx on public.shelf_facings(audit_id);
+create index if not exists shelf_facings_user_idx  on public.shelf_facings(user_id);
+
+alter table public.shelf_facings enable row level security;
+drop policy if exists "Users can insert own shelf facings" on public.shelf_facings;
+create policy "Users can insert own shelf facings"
+  on public.shelf_facings for insert to authenticated with check (auth.uid() = user_id);
+drop policy if exists "Users can read own shelf facings" on public.shelf_facings;
+create policy "Users can read own shelf facings"
+  on public.shelf_facings for select to authenticated using (auth.uid() = user_id);
