@@ -15,8 +15,8 @@
 
 set -euo pipefail
 
-HOST=root@156.155.250.79
-KEY="$HOME/.ssh/id_ed25519_strategicbw"
+HOST=root@156.155.253.210
+KEY="$HOME/.ssh/id_ed25519_newvps"
 REMOTE_DIR=/opt/backups
 LOCAL_DIR="$HOME/si-backups"
 MIN_BYTES=100000
